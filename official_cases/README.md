@@ -128,7 +128,49 @@ python selftest.py
 `selftest.py` 会在同进程内起 mock 服务（`mock_vllm.py`），跑完全部系列的 smoke case，
 用于回归验证 `run_cases.py` 的 URL 拼接、判定逻辑、报告目录创建是否正常。
 
-## 真实验证记录（h20-6，2026-12-17）
+## 多模态覆盖（文本 / 图片 / 视频 / 音频）
+
+用例与官方文档 C-04 一致，用 OpenAI 标准多 part content：
+
+| 模态 | 请求形态 | 素材来源 |
+|------|----------|----------|
+| 文本 | `{"type":"text","text":...}` | 内置提示词 |
+| 图片 | `{"type":"image_url","image_url":{"url":...}}` | 官方示例 URL / 内嵌 base64 / 本地文件 |
+| 视频 | `{"type":"video_url","video_url":{"url":...}}` | 官方示例 URL / 本地文件 |
+| 音频 | `{"type":"audio_url","audio_url":{"url":...}}` | 官方示例 URL / 内嵌 WAV / 本地文件 |
+
+### 素材模式 `--media-mode`
+
+| 模式 | 说明 | 适用 |
+|------|------|------|
+| `official`（默认） | 严格用 MD 文档里的官方示例 URL | 有外网环境 |
+| `offline` | 图片/音频用内嵌 base64（官方同样支持，见 MD 第 84/338 行）；**视频无内嵌，自动 SKIP** | 评测节点无外网 |
+| `dir` | 从 `--media-dir` 读 `test.png` / `test.mp4` / `test.wav` 转 base64 | 需要真实验证视频时 |
+
+```bash
+# 无外网节点（h20-6 等）
+bash run_official_cases.sh --model /model/Qwen3-VL-4B-Instruct --url http://127.0.0.1:8000/v1 --media-mode offline
+
+# 需要验证视频，准备本地素材
+bash run_official_cases.sh --model /model/Qwen3-VL-4B-Instruct --url ... --media-mode dir --media-dir ./media
+```
+
+### 模态能力自动探测
+
+`--media-mode` 之外，脚本会读模型 `config.json` 判断**模型本身**支不支持该模态，不支持就 SKIP，不产生误报：
+
+| 模型 | 探测结果 | 依据 |
+|------|----------|------|
+| Qwen3-4B | 全 False | `Qwen3ForCausalLM`，无 vision_config |
+| Qwen3.5-9B | image/video True | `Qwen3_5ForConditionalGeneration` + vision_config |
+| Qwen2.5-Omni-7B | 全 True | `Qwen2_5OmniModel`（omni 含音频） |
+| Qwen3-VL-4B-Instruct | image/video True | `Qwen3VLForConditionalGeneration` |
+| DeepSeek-R1-Distill-Qwen-32B | 全 False | `Qwen2ForCausalLM` |
+| Hy4-flash-FP8 | image/video True | `HYV4FlashForConditionalGeneration` + vision_config |
+
+可强制覆盖：`--vision yes|no`、`--audio yes|no`。
+
+## 真实验证记录（h20-6，2026-12-17/18）
 
 在 h20-6（8× H20-3e 143GB）上用真实模型 + 真实推理框架跑通：
 
@@ -143,6 +185,8 @@ python selftest.py
 | vLLM | 0.35.0 | MiMo-V2.6-Flash-RL | 0-1 | 18020 | `mimo` | 4 PASS / 0 FAIL / 0 SKIP |
 | vLLM | 0.35.0 | MiniMax-M2.5 | 2-3 | 18021 | `minimax` | 4 PASS / 0 FAIL / 0 SKIP |
 | vLLM | 0.35.0 | Hy4-flash-FP8 | 4-7 | 18022 | `hy` | 4 PASS / 0 FAIL / 1 SKIP |
+| vLLM | 0.35.0 | Qwen3-VL-4B-Instruct | 0 | 18040 | `qwen_vl` | 5 PASS / 0 FAIL（含图片+视频） |
+| vLLM | 0.35.0 | Qwen2.5-Omni-7B | 1 | 18041 | `qwen` | 8 PASS / 0 FAIL / 1 SKIP（文本+图片+视频+音频） |
 
 验证覆盖：系列自动识别、`enable_thinking` 开关、`reasoning_effort` 三档、
 SGLang 顶层 `reasoning_effort` + `top_k`/`presence_penalty` 扩展参数、

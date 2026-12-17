@@ -48,6 +48,128 @@ def _make_tiny_wav_data_url(seconds: float = 0.6, sr: int = 16000) -> str:
 TINY_AUDIO_URL = _make_tiny_wav_data_url()
 
 # ---------------------------------------------------------------------------
+# 多模态素材
+#   official : 严格对齐官方文档示例的 URL（MD 文档 C-04 / 各系列示例）
+#   offline  : 评测节点无外网时改用 base64（官方同样支持的形态，见 MD 第 84、338 行）
+#   dir      : --media-dir 指定本地文件，转 base64
+# ---------------------------------------------------------------------------
+MEDIA_OFFICIAL: dict[str, str | None] = {
+    "image": "https://example.com/chart.png",
+    "video": "https://example.com/clip.mp4",
+    "audio": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen3-ASR-Repo/asr_en.wav",
+}
+
+MEDIA_OFFLINE: dict[str, str | None] = {
+    "image": TINY_IMAGE_URL,
+    "video": None,          # 视频无法内嵌合成，缺失时用例 SKIP 并注明
+    "audio": TINY_AUDIO_URL,
+}
+
+MEDIA_PLACEHOLDER = {
+    "__MEDIA_IMAGE__": "image",
+    "__MEDIA_VIDEO__": "video",
+    "__MEDIA_AUDIO__": "audio",
+}
+
+MEDIA_FILENAMES = {
+    "image": ["test.png", "test.jpg", "test.jpeg"],
+    "video": ["test.mp4", "test.avi", "test.mov"],
+    "audio": ["test.wav", "test.mp3", "test.flac"],
+}
+MEDIA_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".mp4": "video/mp4", ".avi": "video/x-msvideo", ".mov": "video/quicktime",
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac",
+}
+
+
+def resolve_media(mode: str = "official", media_dir: str | None = None) -> dict[str, str | None]:
+    """按模式解析各模态素材 URL。
+
+    mode:
+      official - 官方文档示例 URL（默认）
+      offline  - 内嵌 base64，适配无外网节点
+      dir      - 从 media_dir 读本地文件转 base64，缺失的模态回落到 offline
+    """
+    if mode == "offline":
+        return dict(MEDIA_OFFLINE)
+    if mode == "dir":
+        result = dict(MEDIA_OFFLINE)
+        if not media_dir:
+            print("[WARN] --media-mode dir 但未提供 --media-dir", file=sys.stderr)
+            return result
+        d = Path(media_dir)
+        if not d.is_dir():
+            print(f"[WARN] --media-dir 不存在: {media_dir}", file=sys.stderr)
+            return result
+        for modality, names in MEDIA_FILENAMES.items():
+            for fn in names:
+                p = d / fn
+                if p.is_file():
+                    mime = MEDIA_MIME.get(p.suffix.lower(), "application/octet-stream")
+                    b64 = base64.b64encode(p.read_bytes()).decode()
+                    result[modality] = f"data:{mime};base64,{b64}"
+                    break
+        return result
+    return dict(MEDIA_OFFICIAL)
+
+
+def detect_modalities(model_path: str | None) -> dict[str, bool | None]:
+    """从 config.json 探测支持的模态。
+
+    返回 {"image": True/False/None, "video": ..., "audio": ...}；None 表示无法判断。
+    """
+    unknown = {"image": None, "video": None, "audio": None}
+    if not model_path:
+        return unknown
+    cfg_path = Path(model_path) / "config.json"
+    if not cfg_path.is_file():
+        return unknown
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return unknown
+
+    archs = " ".join(cfg.get("architectures") or []).lower()
+    cfg_text = json.dumps(cfg).lower()
+
+    image_keys = ("vision_config", "image_token_id", "mm_vision_tower", "vision_tower")
+    audio_keys = ("audio_config", "audio_token_id", "whisper", "speech")
+    video_keys = ("video_token_id", "video_config")
+
+    image = any(k in cfg for k in image_keys) or any(k in archs for k in ("vl", "vision", "omni", "multimodal"))
+    audio = any(k in cfg for k in audio_keys) or "audio" in archs or "asr" in archs or "omni" in archs
+    video = any(k in cfg for k in video_keys) or "video" in cfg_text
+
+    # 有 model_type 但没有任何多模态线索 → 明确为纯文本
+    if not (image or audio or video) and cfg.get("model_type"):
+        return {"image": False, "video": False, "audio": False}
+    return {
+        "image": image if image else (False if cfg.get("model_type") else None),
+        "video": video if video else (False if cfg.get("model_type") else None),
+        "audio": audio if audio else (False if cfg.get("model_type") else None),
+    }
+
+
+def _resolve_media(obj, media: dict[str, str | None], missing: set | None = None):
+    """递归把 __MEDIA_*__ 占位符替换成实际 URL，收集缺失模态到 missing。"""
+    if missing is None:
+        missing = set()
+    if isinstance(obj, dict):
+        return {k: _resolve_media(v, media, missing)[0] for k, v in obj.items()}, missing
+    if isinstance(obj, list):
+        return [_resolve_media(v, media, missing)[0] for v in obj], missing
+    if isinstance(obj, str):
+        modality = MEDIA_PLACEHOLDER.get(obj)
+        if modality:
+            url = media.get(modality)
+            if url is None:
+                missing.add(modality)
+                return obj, missing
+            return url, missing
+    return obj, missing
+
+# ---------------------------------------------------------------------------
 # 所有 smoke cases —— 每个系列 5-10 条，覆盖 MD 文档的特征测试点
 # ---------------------------------------------------------------------------
 
@@ -102,15 +224,33 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                 "messages": [{
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": TINY_IMAGE_URL}},
+                        {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
                         {"type": "text", "text": "Describe the image briefly."},
                     ],
                 }],
                 "max_tokens": 256,
             },
             "expect": {"http": 200, "content_nonempty": True},
-            "desc": "Multimodal image input",
-            "skip_if_no_image_test": True,  # 需要本地 image_url 可用
+            "desc": "多模态-图片输入",
+            "requires_modality": "image",
+        },
+        {
+            "name": "multimodal_video",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "video_url", "video_url": {"url": "__MEDIA_VIDEO__"}},
+                        {"type": "text", "text": "Describe the video in one sentence."},
+                    ],
+                }],
+                "max_tokens": 256,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "多模态-视频输入",
+            "requires_modality": "video",
         },
         {
             "name": "models_endpoint",
@@ -311,6 +451,60 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "skip_reason": "需要 --enable-auto-tool-choice --tool-call-parser hermes",
         },
         {
+            "name": "multimodal_image",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
+                        {"type": "text", "text": "Describe the image briefly."},
+                    ],
+                }],
+                "max_completion_tokens": 256,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "多模态-图片输入（VL/Omni 模型）",
+            "requires_modality": "image",
+        },
+        {
+            "name": "multimodal_video",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "video_url", "video_url": {"url": "__MEDIA_VIDEO__"}},
+                        {"type": "text", "text": "Describe the video in one sentence."},
+                    ],
+                }],
+                "max_completion_tokens": 512,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "多模态-视频输入（VL/Omni 模型）",
+            "requires_modality": "video",
+        },
+        {
+            "name": "multimodal_audio",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "audio_url", "audio_url": {"url": "__MEDIA_AUDIO__"}},
+                        {"type": "text", "text": "转写这段音频，或描述你听到的内容。"},
+                    ],
+                }],
+                "max_completion_tokens": 512,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "多模态-音频输入（Omni/ASR 模型）",
+            "requires_modality": "audio",
+        },
+        {
             "name": "models_endpoint",
             "category": "basic",
             "path": "/v1/models",
@@ -343,15 +537,51 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                 "messages": [{
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": TINY_IMAGE_URL}},
+                        {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
                         {"type": "text", "text": "Summarize this chart briefly."},
                     ],
                 }],
                 "max_completion_tokens": 512,
             },
             "expect": {"http": 200, "content_nonempty": True},
-            "desc": "Multimodal image_url",
-            "skip_if_no_image_test": True,
+            "desc": "多模态-图片输入",
+            "requires_modality": "image",
+        },
+        {
+            "name": "multimodal_video",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "video_url", "video_url": {"url": "__MEDIA_VIDEO__"}},
+                        {"type": "text", "text": "Describe the video in one sentence."},
+                    ],
+                }],
+                "max_completion_tokens": 512,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "多模态-视频输入",
+            "requires_modality": "video",
+        },
+        {
+            "name": "multimodal_audio",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "audio_url", "audio_url": {"url": "__MEDIA_AUDIO__"}},
+                        {"type": "text", "text": "转写这段音频，或描述你听到的内容。"},
+                    ],
+                }],
+                "max_completion_tokens": 512,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "多模态-音频输入（Omni/ASR 类模型）",
+            "requires_modality": "audio",
         },
         {
             "name": "think_off_greedy",
@@ -389,12 +619,13 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                     "role": "user",
                     "content": [{
                         "type": "audio_url",
-                        "audio_url": {"url": TINY_AUDIO_URL},
+                        "audio_url": {"url": "__MEDIA_AUDIO__"},
                     }],
                 }],
             },
             "expect": {"http": 200, "content_nonempty": True},
-            "desc": "Chat completions + audio_url (需 vllm[audio])",
+            "desc": "多模态-音频输入 (需 vllm[audio])",
+            "requires_modality": "audio",
         },
         {
             "name": "basic_chat_text",
@@ -993,10 +1224,14 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
 
 def run_series(series: str, served_model: str, base_url: str,
                timeout: int, only: str, report_dir: Path, backend: str = "vllm",
-               vision_capable: bool | None = None) -> dict:
+               vision_capable: bool | None = None,
+               modalities: dict[str, bool | None] | None = None,
+               media: dict[str, str | None] | None = None) -> dict:
     cases = CASES_BY_SERIES.get(series, CASES_BY_SERIES["generic"])
     report_dir = Path(report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
+    mods = modalities or {"image": vision_capable, "video": vision_capable, "audio": vision_capable}
+    media = dict(media if media is not None else MEDIA_OFFICIAL)
     results = []
     for i, case in enumerate(cases):
         cat = case.get("category", "basic")
@@ -1012,15 +1247,25 @@ def run_series(series: str, served_model: str, base_url: str,
         method = case.get("method", "POST")
         path = case["path"]
 
-        # 多模态用例：按探测到的视觉能力决定是否跑（避免纯文本模型误报）
-        if cat == "multimodal" and case.get("requires_vision", True):
-            if vision_capable is False:
-                reason = "模型 config.json 未声明视觉能力，跳过多模态用例"
+        # 模态用例：先看模型是否支持该模态，再看素材是否齐备，任一不满足则 SKIP
+        req_mod = case.get("requires_modality")
+        if not req_mod and cat == "multimodal":
+            req_mod = "image"  # 兼容老写法
+        if req_mod:
+            capable = mods.get(req_mod)
+            if capable is False:
+                reason = f"模型不支持 {req_mod} 模态（config.json 未声明）"
                 results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
                 print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
                 continue
-            if vision_capable is None:
-                reason = "未探测到视觉能力（未提供 --model-path 或 config 无视觉字段）"
+            if capable is None:
+                reason = f"无法判定 {req_mod} 支持情况（未提供 --model-path）"
+                results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
+                print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
+                continue
+            if media.get(req_mod) is None:
+                hint = {"image": "test.png", "video": "test.mp4", "audio": "test.wav"}.get(req_mod, "test.*")
+                reason = f"缺少 {req_mod} 测试素材，请用 --media-dir 提供 {hint}"
                 results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
                 print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
                 continue
@@ -1043,6 +1288,13 @@ def run_series(series: str, served_model: str, base_url: str,
 
         # 填充 model 名到 JSON (rerank/embedding 专项端点需要)
         body_json = json.loads(json.dumps(case.get("json") or {}))  # 深拷贝，避免污染 case 定义
+        # 多模态占位符 -> 实际素材 URL / data URL
+        body_json, missing = _resolve_media(body_json, media, set())
+        if missing:
+            reason = f"缺少 {sorted(missing)} 测试素材"
+            results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
+            print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
+            continue
         # SGLang 后端覆盖：某些参数在 SGLang 下是请求顶层字段
         if backend == "sglang" and case.get("sglang_override"):
             for k, v in case["sglang_override"].items():
@@ -1117,9 +1369,15 @@ def main():
     ap.add_argument("--backend", choices=["vllm", "sglang"], default="vllm",
                     help="推理后端；决定 SGLang 专有用例与参数形态（reasoning_effort 顶层等）")
     ap.add_argument("--model-path", default="",
-                    help="本地模型目录，用于探测视觉能力（决定是否跑多模态用例）")
+                    help="本地模型目录，用于探测图片/视频/音频能力")
+    ap.add_argument("--media-mode", choices=["official", "offline", "dir"], default="official",
+                    help="多模态素材来源：official=官方文档示例URL(默认) / offline=内嵌base64 / dir=本地文件")
+    ap.add_argument("--media-dir", default="",
+                    help="--media-mode dir 时读取 test.png/test.mp4/test.wav 的目录")
     ap.add_argument("--vision", choices=["auto", "yes", "no"], default="auto",
-                    help="视觉能力：auto=从 config.json 探测，yes/no=强制")
+                    help="图片/视频能力：auto=从 config.json 探测，yes/no=强制")
+    ap.add_argument("--audio", choices=["auto", "yes", "no"], default="auto",
+                    help="音频能力：auto=从 config.json 探测，yes/no=强制")
     args = ap.parse_args()
 
     report_dir = Path(args.report_dir)
@@ -1130,18 +1388,27 @@ def main():
         print(f"[WARN] 未知 series={series}, 回退到 generic", file=sys.stderr)
         series = "generic"
 
+    modalities = detect_modalities(args.model_path or None)
     if args.vision == "yes":
-        vision_capable: bool | None = True
+        modalities["image"] = True
+        modalities["video"] = True
     elif args.vision == "no":
-        vision_capable = False
-    else:
-        vision_capable = detect_vision_capable(args.model_path or None)
+        modalities["image"] = False
+        modalities["video"] = False
+    if args.audio == "yes":
+        modalities["audio"] = True
+    elif args.audio == "no":
+        modalities["audio"] = False
+
+    media = resolve_media(args.media_mode, args.media_dir or None)
 
     print(f"\n🚀 开始跑 official cookbook cases")
     print(f"   backend    = {args.backend}")
     print(f"   series     = {series}")
     print(f"   model      = {args.served_model}")
-    print(f"   vision     = {vision_capable}")
+    print(f"   modalities = image={modalities['image']} video={modalities['video']} audio={modalities['audio']}")
+    print(f"   media-mode = {args.media_mode} (image={'有' if media['image'] else '无'} "
+          f"video={'有' if media['video'] else '无'} audio={'有' if media['audio'] else '无'})")
     print(f"   url        = {args.base_url}")
     print(f"   timeout    = {args.timeout}s")
     print(f"   only       = {args.only}")
@@ -1156,7 +1423,8 @@ def main():
         only=args.only,
         report_dir=report_dir,
         backend=args.backend,
-        vision_capable=vision_capable,
+        modalities=modalities,
+        media=media,
     )
 
     # 写 JSON 报告
