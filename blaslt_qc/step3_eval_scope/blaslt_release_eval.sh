@@ -246,6 +246,8 @@ cl_model_path=""
 cl_port=""
 cl_max_tokens=""
 cl_reasoning_effort=""
+cl_top_p=""
+cl_temperature=""
 
 # 1) 先把 --flag value 从 $@ 里剥离出来，剩余的就是位置参数
 positional=()
@@ -257,6 +259,8 @@ while [[ $# -gt 0 ]]; do
         --datasets)           datasets_csv="$2";        shift 2 ;;
         --max-tokens)         cl_max_tokens="$2";       shift 2 ;;
         --reasoning-effort)   cl_reasoning_effort="$2"; shift 2 ;;
+        --top-p)              cl_top_p="$2";            shift 2 ;;
+        --temperature)        cl_temperature="$2";      shift 2 ;;
         --limit)              limit="$2";               shift 2 ;;
         --batch)              batch="$2";               shift 2 ;;
         --data-path)          base_data_path="$2";      shift 2 ;;
@@ -274,9 +278,13 @@ blaslt_release_eval.sh — EvalScope 发版验收客户端
   --thinking BOOL         enable_thinking
   --datasets CSV          数据集列表
   --max-tokens JSON       按数据集覆盖 max_tokens
-                            '{"humaneval":20480,"gpqa_diamond":20480,"math_vista":65536}'
+                            '{"humaneval":20480,"gpqa_diamond":20480}'
   --reasoning-effort JSON 按数据集覆盖 reasoning_effort
                             '{"humaneval":"low","gpqa_diamond":"low"}'
+  --top-p JSON            按数据集覆盖 top_p
+                            '{"gpqa_diamond":0.95}'
+  --temperature JSON      按数据集覆盖 temperature
+                            '{"gpqa_diamond":1.0}'
   --limit NONE|INT|FLOAT  EvalScope --limit
   --batch INT             --eval-batch-size
   --data-path DIR         base_data_path
@@ -284,8 +292,9 @@ blaslt_release_eval.sh — EvalScope 发版验收客户端
 示例：
   bash blaslt_release_eval.sh --model /model/qwen3.5/Qwen3.5-35B-A3B \
       --thinking true \
-      --max-tokens '{"humaneval":20480,"gpqa_diamond":20480,"real_world_qa":65536,"math_vista":65536}' \
-      --reasoning-effort '{"humaneval":"low","gpqa_diamond":"low","real_world_qa":"low","math_vista":"low"}'
+      --max-tokens '{"humaneval":20480,"gpqa_diamond":20480,"math_vista":65536}' \
+      --top-p '{"gpqa_diamond":0.95}' \
+      --temperature '{"gpqa_diamond":1.0}'
 HELP
             exit 0 ;;
         *)
@@ -302,13 +311,13 @@ done
 [[ -n "$cl_model_path" ]] && model_path="$cl_model_path"
 [[ -n "$cl_port" ]]       && port="$cl_port"
 
-# 4) --max-tokens / --reasoning-effort 合并进 dataset_generation_configs
-#    不解析 bash 关联数组的 dump（太脆），直接让 python3 读脚本顶部的硬编码 + 命令行覆盖，
-#    输出最终合并后的每一行赋值语句，eval 进来重建关联数组
-#
-#    如果命令行没传这俩参数，就保留脚本顶部 dataset_generation_configs 的默认值不动
-if [[ -n "$cl_max_tokens" || -n "$cl_reasoning_effort" ]]; then
-    # 提取脚本顶部 dataset_generation_configs=( ... ) 里的每一行 JSON 片段
+# 4) 命令行 generation_config 覆盖（--max-tokens / --reasoning-effort / --top-p / --temperature）
+#    全部按数据集 JSON 片段形式传入，python3 统一合并进 dataset_generation_configs
+any_cl_cfg=""
+for v in "$cl_max_tokens" "$cl_reasoning_effort" "$cl_top_p" "$cl_temperature"; do
+    [[ -n "$v" ]] && any_cl_cfg="1"
+done
+if [[ -n "$any_cl_cfg" ]]; then
     local_configs_json="$(grep -A100 '^declare -A dataset_generation_configs=' "$0" \
         | sed -n '/^(\s*$)/,/^)$/p' \
         | sed -e 's/^\s*\[\([^]]*\)\]=\(.*\)/\1|\2/' \
@@ -324,18 +333,20 @@ for line in sys.stdin:
     try: d[k] = json.loads(v)
     except: pass
 print(json.dumps(d, ensure_ascii=False))')"
-    # python3 合并：当前 + --max-tokens + --reasoning-effort
     final_json="$(python3 -c '
 import json, sys
 cur = json.loads(sys.argv[1] or "{}")
-mt  = json.loads(sys.argv[2] or "{}")
-re  = json.loads(sys.argv[3] or "{}")
-for ds, v in mt.items():   cur.setdefault(ds, {})["max_tokens"] = v
-for ds, v in re.items():   cur.setdefault(ds, {})["reasoning_effort"] = v
+def apply(arg, key):
+    if not arg: return
+    for ds, v in json.loads(arg).items():
+        cur.setdefault(ds, {})[key] = v
+apply(sys.argv[2], "max_tokens")
+apply(sys.argv[3], "reasoning_effort")
+apply(sys.argv[4], "top_p")
+apply(sys.argv[5], "temperature")
 print(json.dumps(cur, ensure_ascii=False))
-' "$local_configs_json" "${cl_max_tokens:-}" "${cl_reasoning_effort:-}")"
+' "$local_configs_json" "${cl_max_tokens:-}" "${cl_reasoning_effort:-}" "${cl_top_p:-}" "${cl_temperature:-}")"
     require_json "merged generation_config" "$final_json"
-    # 重建关联数组：先清空，再 python3 逐行输出 k=JSON 形式
     unset dataset_generation_configs
     declare -A dataset_generation_configs
     eval "$(python3 -c '
