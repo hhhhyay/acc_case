@@ -52,16 +52,13 @@ declare -A dataset_batches=(
 # ────────────────────────────────────────────────────────────────
 
 # 【A】generation_config 扩展字段
-#  截图里 EvalScope 的 max_tokens / temperature / top_p / reasoning_effort 都往这里塞
-#  格式：[数据集名]='{"key":"val",...}'  ← 只写和模板不同的部分，脚本会自动 deep_merge
-#
-#  发版验收默认按 thinking 模型配置好，直接用。非 thinking 模型不用改 max_tokens，
-#  只要脚本调用时 bash blaslt_release_eval.sh false（enable_thinking=false）即可。
+#  默认只传 max_tokens（所有模型通用）。reasoning_effort 等模型特定字段，
+#  直接命令行 --reasoning-effort '{"humaneval":"low",...}' 覆盖。
 declare -A dataset_generation_configs=(
-    [humaneval]='{"max_tokens":20480,"reasoning_effort":"low"}'
-    [gpqa_diamond]='{"max_tokens":20480,"top_p":0.95,"temperature":1,"reasoning_effort":"low"}'
-    [real_world_qa]='{"max_tokens":65536,"reasoning_effort":"low"}'
-    [math_vista]='{"max_tokens":65536,"reasoning_effort":"low"}'
+    [humaneval]='{"max_tokens":20480}'
+    [gpqa_diamond]='{"max_tokens":20480}'
+    [real_world_qa]='{"max_tokens":65536}'
+    [math_vista]='{"max_tokens":65536}'
     [wenet_speech]='{"max_tokens":65536}'
 )
 
