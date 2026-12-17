@@ -1356,10 +1356,62 @@ def run_series(series: str, served_model: str, base_url: str,
     }
 
 
+MODEL_ROOT_CANDIDATES = [
+    "/models", "/model",
+    "/data/opendas/DL_DATA/llm-models",
+    "./models", "models", ".",
+]
+
+
+def fetch_served_model(base_url: str, timeout: int = 15) -> dict | None:
+    """查询 /v1/models，返回第一个模型的 {id, root, max_model_len}。
+
+    服务自报的模型名和路径比手工指定更可靠，优先使用。
+    """
+    root_url = base_url.rstrip("/")
+    if root_url.endswith("/v1"):
+        root_url = root_url[: -len("/v1")]
+    url = root_url + "/v1/models"
+    code, body, _ = _curl(url, None, "GET", timeout)
+    if code != 200 or not body:
+        return None
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    items = data.get("data") or []
+    if not items:
+        return None
+    m = items[0]
+    return {
+        "id": m.get("id"),
+        "root": m.get("root"),
+        "max_model_len": m.get("max_model_len"),
+    }
+
+
+def locate_model_dir(model_path: str | None) -> str | None:
+    """确认 model_path 可读（含 config.json）；不可读时按 basename 在常见根目录下查找。"""
+    if not model_path:
+        return None
+    p = Path(model_path)
+    if (p / "config.json").is_file():
+        return str(p)
+    name = p.name
+    for root in MODEL_ROOT_CANDIDATES:
+        cand = Path(root) / name
+        if (cand / "config.json").is_file():
+            print(f"[INFO] 模型路径不可读，改用 {cand}")
+            return str(cand)
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--series", required=True)
-    ap.add_argument("--served-model", required=True)
+    ap.add_argument("--series", default="",
+                    help="不给则从服务自报的模型名自动识别")
+    ap.add_argument("--served-model", default="",
+                    help="不给则从服务 /v1/models 自动获取")
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--only", choices=["all", "basic", "endpoints"], default="all")
@@ -1369,7 +1421,7 @@ def main():
     ap.add_argument("--backend", choices=["vllm", "sglang"], default="vllm",
                     help="推理后端；决定 SGLang 专有用例与参数形态（reasoning_effort 顶层等）")
     ap.add_argument("--model-path", default="",
-                    help="本地模型目录，用于探测图片/视频/音频能力")
+                    help="本地模型目录；不给则用服务 /v1/models 的 root 字段")
     ap.add_argument("--media-mode", choices=["official", "offline", "dir"], default="official",
                     help="多模态素材来源：official=官方文档示例URL(默认) / offline=内嵌base64 / dir=本地文件")
     ap.add_argument("--media-dir", default="",
@@ -1383,12 +1435,42 @@ def main():
     report_dir = Path(args.report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
 
-    series = args.series
-    if series not in CASES_BY_SERIES:
-        print(f"[WARN] 未知 series={series}, 回退到 generic", file=sys.stderr)
-        series = "generic"
+    # ---- 模型身份以服务自报为准（/v1/models），命令行仅作兜底 ----
+    server_info = fetch_served_model(args.base_url, args.timeout)
+    if server_info is None:
+        print(f"[ERROR] 无法访问 {args.base_url}/v1/models，服务未就绪", file=sys.stderr)
+        sys.exit(2)
 
-    modalities = detect_modalities(args.model_path or None)
+    server_id = server_info.get("id") or ""
+    server_root = server_info.get("root") or ""
+
+    served_model = args.served_model or server_id
+    if args.served_model and server_id and args.served_model != server_id:
+        print(f"[WARN] --served-model={args.served_model} 与服务自报 {server_id} 不一致，以服务为准",
+              file=sys.stderr)
+        served_model = server_id
+
+    # 模型路径：优先服务 root，其次命令行；都不可读则按 basename 搜常见根目录
+    model_path = locate_model_dir(server_root) or locate_model_dir(args.model_path or None)
+    if model_path is None:
+        tried = server_root or args.model_path or "(空)"
+        print(f"[WARN] 无法读取模型 config.json（尝试: {tried}），"
+              f"将跳过模态能力探测，多模态用例记为 SKIP", file=sys.stderr)
+
+    # ---- 系列识别：优先用服务自报模型名/root，命令行 --series 仅作强制覆盖 ----
+    if args.series:
+        series = args.series
+        if series not in CASES_BY_SERIES:
+            print(f"[WARN] 未知 series={series}, 回退到 generic", file=sys.stderr)
+            series = "generic"
+    else:
+        import identify_model as _ident
+        ident_src = server_id or server_root
+        series = _ident.identify(ident_src)["series"]
+        if series == "generic" and server_root:
+            series = _ident.identify(server_root)["series"]
+
+    modalities = detect_modalities(model_path)
     if args.vision == "yes":
         modalities["image"] = True
         modalities["video"] = True
@@ -1404,8 +1486,9 @@ def main():
 
     print(f"\n🚀 开始跑 official cookbook cases")
     print(f"   backend    = {args.backend}")
-    print(f"   series     = {series}")
-    print(f"   model      = {args.served_model}")
+    print(f"   series     = {series}  (来源: {'--series' if args.series else '服务自报'})")
+    print(f"   model      = {served_model}")
+    print(f"   model-path = {model_path or '(不可读，跳过模态探测)'}")
     print(f"   modalities = image={modalities['image']} video={modalities['video']} audio={modalities['audio']}")
     print(f"   media-mode = {args.media_mode} (image={'有' if media['image'] else '无'} "
           f"video={'有' if media['video'] else '无'} audio={'有' if media['audio'] else '无'})")
@@ -1417,7 +1500,7 @@ def main():
 
     report = run_series(
         series=series,
-        served_model=args.served_model,
+        served_model=served_model,
         base_url=args.base_url,
         timeout=args.timeout,
         only=args.only,

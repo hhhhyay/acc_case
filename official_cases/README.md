@@ -8,24 +8,53 @@
 
 ## 快速上手
 
+服务已经起好的情况下，**只需要给 URL**——模型身份、系列、模态能力全部从服务自取：
+
 ```bash
-# ===== vLLM 服务（默认端口 8000）=====
-bash run_official_cases.sh \
-    --model /model/Qwen3.5-35B-A3B \
-    --url http://127.0.0.1:8000/v1 \
-    --backend vllm
+bash run_official_cases.sh --url http://127.0.0.1:8000/v1
+```
 
-# ===== SGLang 服务（默认端口 30000）=====
-bash run_official_cases.sh \
-    --model /model/deepseek-v4.1-flash \
-    --url http://127.0.0.1:30000/v1 \
-    --backend sglang
+脚本会依次自动完成：
 
-# ===== 跳过自动识别，直接指定系列 =====
-bash run_official_cases.sh --series deepseek --url http://127.0.0.1:8000/v1
+```
+① 请求 /v1/models        → 拿到 id 与 root（vLLM/SGLang 都会返回）
+② 用 id 识别系列          → 如 Qwen3-VL-4B-Instruct → qwen_vl
+③ 读 root/config.json    → 探测 image / video / audio 能力
+④ 跑该系列用例并出报告
+```
 
-# ===== 只跑基础用例（跳过 VL 多模态 / Rerank / Embedding）=====
-bash run_official_cases.sh --model /model/Qwen3.5-35B-A3B --url http://127.0.0.1:8000/v1 --only basic
+`root` 若在宿主机不可读（容器内路径 `/models/xxx`），会按 basename 到
+`/models`、`/data/opendas/DL_DATA/llm-models` 等常见根目录下自动查找。
+
+### 什么时候需要手工指定
+
+| 参数 | 何时需要 |
+|------|----------|
+| `--model PATH` | root 不可读、且不在常见根目录下时补充 |
+| `--series NAME` | 服务自报名字无法识别（如自建别名 `my-ft-model`）时强制指定 |
+| `--vision/--audio yes\|no` | config.json 无法读取时强制声明能力 |
+| `--backend sglang` | 服务是 SGLang（影响 `reasoning_effort` 位置和专有用例） |
+
+### 常用命令
+
+```bash
+# vLLM 全量
+bash run_official_cases.sh --url http://127.0.0.1:8000/v1 --backend vllm
+
+# SGLang 全量
+bash run_official_cases.sh --url http://127.0.0.1:30000/v1 --backend sglang
+
+# 快速冒烟（只跑基础对话）
+bash run_official_cases.sh --url http://127.0.0.1:8000/v1 --only basic
+
+# 无外网节点
+bash run_official_cases.sh --url http://127.0.0.1:8000/v1 --media-mode offline
+
+# 要真验视频
+bash run_official_cases.sh --url http://127.0.0.1:8000/v1 --media-mode dir --media-dir ./media
+
+# 服务自报名字识别不了时强制指定
+bash run_official_cases.sh --url http://127.0.0.1:8000/v1 --series qwen
 ```
 
 ## vLLM 与 SGLang 的差异处理
@@ -198,15 +227,18 @@ SGLang 顶层 `reasoning_effort` + `top_k`/`presence_penalty` 扩展参数、
 
 | 参数 | 说明 | 默认 |
 |------|------|------|
-| `--model` | 模型路径/名称（自动识别用） | — |
-| `--url` | 服务 URL（含 `/v1`） | — |
+| `--url` | 服务 URL（含 `/v1`），**唯一必填** | — |
 | `--backend` | `vllm` / `sglang`，决定 SGLang 专有用例与参数形态 | `vllm` |
-| `--series` | 跳过自动识别，直接指定系列 | 自动 |
+| `--model` | 本地模型目录，仅作 root 不可读时兜底 | 自动从 `/v1/models` 取 |
+| `--series` | 强制指定系列，跳过自动识别 | 自动 |
 | `--only` | `all` / `basic` / `endpoints` | `all` |
 | `--timeout` | 单条 case 请求超时秒数 | `60` |
-| `--vision` | `auto` / `yes` / `no`，多模态用例开关 | `auto` |
+| `--media-mode` | `official` / `offline` / `dir` | `official` |
+| `--media-dir` | `--media-mode dir` 时的素材目录 | — |
+| `--vision` | `auto` / `yes` / `no` | `auto` |
+| `--audio` | `auto` / `yes` / `no` | `auto` |
 
-退出码：`0` = 全 PASS 或 仅 SKIP，`1` = 有 FAIL
+退出码：`0` = 全 PASS 或 仅 SKIP，`1` = 有 FAIL，`2` = 服务不可达
 
 ---
 

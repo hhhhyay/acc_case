@@ -57,64 +57,41 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -z "$MODEL_PATH" && -z "$SERIES_OVERRIDE" ]]; then
-    echo "usage: $0 --model PATH --url URL [--series NAME] [--only all|basic|endpoints]" >&2
-    exit 2
-fi
 if [[ -z "$BASE_URL" ]]; then
-    echo "usage: --url required, e.g. http://127.0.0.1:8000/v1" >&2
+    echo "usage: $0 --url URL [--model PATH] [--series NAME] [--backend vllm|sglang]" >&2
+    echo "  模型身份默认从服务 /v1/models 自动获取，--model 只需在需要读 config.json 时补充" >&2
     exit 2
 fi
 
 # ---- 依赖检查 ----
-command -v curl >/dev/null 2>&1 || { echo "ERROR: curl not found" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not found" >&2; exit 1; }
 python3 -c "import requests" >/dev/null 2>&1 || { echo "INFO: pip install requests..."; pip install -q requests; }
-python3 -c "import json" >/dev/null 2>&1
 
-# ---- 1. 自动识别系列 ----
-if [[ -n "$SERIES_OVERRIDE" ]]; then
-    SERIES="$SERIES_OVERRIDE"
-else
-    SERIES="$(python3 "${SCRIPT_DIR}/identify_model.py" "$MODEL_PATH" | awk -F'= ' '/^series/ {print $2}')"
-fi
-echo "========== 识别结果 =========="
-[[ -n "$MODEL_PATH" ]] && echo "模型路径 : $MODEL_PATH"
+# ---- 1/2. 模型身份与系列识别统一交给 run_cases.py（以服务自报为准） ----
+echo "========== 目标服务 =========="
 echo "Base URL : $BASE_URL"
 echo "后端     : $BACKEND"
-echo "系列     : $SERIES"
+[[ -n "$MODEL_PATH" ]] && echo "模型路径 : $MODEL_PATH（仅作兜底/补充）" || echo "模型路径 : 由服务 /v1/models 自动获取"
+[[ -n "$SERIES_OVERRIDE" ]] && echo "系列     : $SERIES_OVERRIDE（强制）" || echo "系列     : 由服务自报模型名自动识别"
 echo "==============================="
 
-# ---- 2. 探测实际 served model 名 ----
+SERIES="$SERIES_OVERRIDE"
 SERVED_MODEL=""
-if [[ -z "$MODEL_PATH" ]]; then
-    SERVED_MODEL="$(curl $CURL_EXTRA "${BASE_URL}/models" | python3 -c 'import sys,json;print(json.load(sys.stdin)["data"][0]["id"])' 2>/dev/null || true)"
-else
-    SERVED_MODEL="$(basename "$MODEL_PATH")"
-fi
-echo "Served model: $SERVED_MODEL"
-if [[ -z "$SERVED_MODEL" ]]; then
-    echo "ERROR: 无法探测 served model 名" >&2
-    exit 1
-fi
 
 # ---- 3. 报告目录 ----
 TS="$(date +%Y%m%d_%H%M%S)"
-REPORT_DIR="${SCRIPT_DIR}/reports/${TS}_${SERIES}"
+REPORT_DIR="${SCRIPT_DIR}/reports/${TS}_${SERIES:-auto}"
 mkdir -p "$REPORT_DIR"
-echo "$SERIES" > "${REPORT_DIR}/series.txt"
-echo "$SERVED_MODEL" > "${REPORT_DIR}/served_model.txt"
 echo "$BASE_URL" > "${REPORT_DIR}/base_url.txt"
 
-# ---- 4. 跑用例（委托给 Python runner，处理 JSON + curl + 判定更方便）----
+# ---- 4. 跑用例（委托给 Python runner，处理 JSON + 判定更方便）----
 python3 "${SCRIPT_DIR}/run_cases.py" \
-    --series "$SERIES" \
-    --served-model "$SERVED_MODEL" \
+    $([[ -n "$SERIES" ]] && echo --series "$SERIES") \
+    $([[ -n "$MODEL_PATH" ]] && echo --model-path "$MODEL_PATH") \
     --base-url "$BASE_URL" \
     --timeout "$TIMEOUT" \
     --only "$ONLY" \
     --backend "$BACKEND" \
-    $([[ -n "$MODEL_PATH" ]] && echo --model-path "$MODEL_PATH") \
     --vision "$VISION" \
     --audio "$AUDIO" \
     --media-mode "$MEDIA_MODE" \
