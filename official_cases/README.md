@@ -309,6 +309,17 @@ bash run_official_cases.sh --model /model/Qwen3-VL-4B-Instruct --url ... --media
 | SGLang | 0.5.21 | Qwen3-4B | 1 | 18070 | `qwen` | 21 PASS / 0 FAIL / 8 SKIP（§5.1~§5.4 的 sglang 专有项全通过） |
 | vLLM | 0.35.0 | Qwen3-VL-4B-Instruct | 2 | 18080 | `qwen_vl` | 13 PASS / 0 FAIL / 9 SKIP（图片+视频 + 结构化/多轮） |
 | vLLM | 0.35.0 | Qwen2.5-Omni-7B | 0 | 18090 | `vllm_omni` | 10 PASS / 0 FAIL / 1 SKIP（音频输出需 vLLM-Omni 镜像） |
+| vLLM | 0.35.0 | Qwen3-Omni-30B-A3B-Instruct | 1-2 | 18101 | `vllm_omni` | 10 PASS / 0 FAIL / 1 SKIP（图/视频/音频/混合/多音频/流式） |
+| vLLM | 0.35.0 | Qwen3.8-27B | 4 | 18104 | `qwen` | 28 PASS / 1 FAIL / 4 SKIP（FAIL：模型输出 XML 风格工具调用，服务端挂 hermes 不匹配） |
+| vLLM | 0.35.0 | GLM-4.7-Flash | 7 | 18106 | `glm` | 8 PASS / 0 FAIL / 17 SKIP（无 --reasoning-parser、无 vision、parser 未开） |
+
+多模型验证中暴露的三类"环境/配置"问题（用例已内置诊断，不算镜像缺陷）：
+
+| 现象 | 根因 | 处理 |
+|---|---|---|
+| `reasoning_content` 为空 | 服务端没加 `--reasoning-parser` | 转 SKIP 并提示；需强校验加 `--strict-reasoning` |
+| `tool_calls` 为空但 content 有 `<tool_call>` | 模型输出 XML 风格，服务端挂的是 JSON 风格 parser | 判 FAIL + 提示 parser 与模板不匹配 |
+| `message.audio` 为空 | 上游 `vllm-openai` 镜像不产语音（需 vLLM-Omni） | 转 SKIP |
 
 已知坑（用例已内置提示）：Instruct 非思考模型如果服务端误加 `--reasoning-parser`，
 整段回答会被判成 reasoning、`content` 为 null，用例会报
@@ -330,6 +341,7 @@ SGLang 顶层 `reasoning_effort` + `top_k`/`presence_penalty` 扩展参数、
 | `--series` | 强制指定系列，跳过自动识别 | 自动 |
 | `--only` | `all` / `basic` / `endpoints` | `all` |
 | `--timeout` | 单条 case 请求超时秒数 | `60` |
+| `--strict-reasoning` | `reasoning_content` 为空时判 FAIL（默认按服务未启用 parser 处理，转 SKIP） | 关闭 |
 | `--media-mode` | `official` / `offline` / `dir` | `official` |
 | `--media-dir` | `--media-mode dir` 时的素材目录 | — |
 | `--vision` | `auto` / `yes` / `no` | `auto` |
