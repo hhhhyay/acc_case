@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 #===============================================================================
 # blaslt 发版验收专用 — EvalScope 客户端
 #===============================================================================
@@ -7,9 +7,9 @@
 #       （pip install evalscope -i https://pypi.mirrors.ustc.edu.cn/simple/）
 #
 # 用法：
-#   bash blaslt_release_eval.sh               # 默认数据集 + enable_thinking=false
-#   bash blaslt_release_eval.sh true          # 开 thinking（QWen3.x 推理模型）
-#   bash blaslt_release_eval.sh false "humaneval,gpqa_diamond"   # 指定子集
+#   bash release_eval.sh               # 默认数据集 + enable_thinking=false
+#   bash release_eval.sh true          # 开 thinking（QWen3.x 推理模型）
+#   bash release_eval.sh false "humaneval,gpqa_diamond"   # 指定子集
 #
 # 退出码：0=所有数据集 PASS 且无 crash；非 0=有数据集 FAIL 或 evalscope 异常
 #===============================================================================
@@ -51,14 +51,12 @@ declare -A dataset_batches=(
 #    ↓ 塞在 dataset_configs_json 里，完整 JSON 对象
 # ────────────────────────────────────────────────────────────────
 
-# 【A】generation_config 扩展字段
-#  默认只传 max_tokens（所有模型通用）。reasoning_effort 等模型特定字段，
-#  直接命令行 --reasoning-effort '{"humaneval":"low",...}' 覆盖。
+# 【A】generation_config 扩展字段（默认按 thinking 模型配好，直接用）
 declare -A dataset_generation_configs=(
-    [humaneval]='{"max_tokens":20480}'
-    [gpqa_diamond]='{"max_tokens":20480}'
-    [real_world_qa]='{"max_tokens":65536}'
-    [math_vista]='{"max_tokens":65536}'
+    [humaneval]='{"max_tokens":20480,                     "reasoning_effort":"low"}'
+    [gpqa_diamond]='{"max_tokens":20480,"top_p":0.95,"temperature":1.0,"reasoning_effort":"low"}'
+    [real_world_qa]='{"max_tokens":65536,                     "reasoning_effort":"low"}'
+    [math_vista]='{"max_tokens":65536,                     "reasoning_effort":"low"}'
     [wenet_speech]='{"max_tokens":65536}'
 )
 
@@ -227,10 +225,10 @@ print(json.dumps(cfg, ensure_ascii=False, separators=(",", ":")))
 
 # ------- 参数解析 -------
 # 支持 --flag value 形式的完整覆盖，也保留原有位置参数：
-#   bash blaslt_release_eval.sh                              # 全用默认值
-#   bash blaslt_release_eval.sh true                         # 位置参数: thinking
-#   bash blaslt_release_eval.sh true "humaneval,gpqa_diamond" # 位置参数: thinking + datasets
-#   bash blaslt_release_eval.sh \
+#   bash release_eval.sh                              # 全用默认值
+#   bash release_eval.sh true                         # 位置参数: thinking
+#   bash release_eval.sh true "humaneval,gpqa_diamond" # 位置参数: thinking + datasets
+#   bash release_eval.sh \
 #       --model /model/qwen3.5/Qwen3.5-35B-A3B \
 #       --port 8835 \
 #       --thinking true \
@@ -268,7 +266,7 @@ while [[ $# -gt 0 ]]; do
         --data-path)          base_data_path="$2";      shift 2 ;;
         --help|-h)
             cat <<'HELP'
-blaslt_release_eval.sh — EvalScope 发版验收客户端
+release_eval.sh — EvalScope 发版验收客户端
 
 位置参数（向后兼容）：
   $1  enable_thinking   true | false    （默认 false）
@@ -302,7 +300,7 @@ blaslt_release_eval.sh — EvalScope 发版验收客户端
   --data-path DIR         base_data_path
 
 示例（推荐 --gen-configs，一次性传所有）：
-  bash blaslt_release_eval.sh --model /model/qwen3.5/Qwen3.5-35B-A3B \
+  bash release_eval.sh --model /model/qwen3.5/Qwen3.5-35B-A3B \
       --thinking true \
       --gen-configs '{
         "humaneval":       {"max_tokens":20480,                     "reasoning_effort":"low"},
@@ -390,7 +388,7 @@ probe_best_max_tokens
 bwtype=$(hostname | sed 's/[0-9].*//' | tr -cd 'A-Za-z')
 model_short="${model_path##*/}"
 current_time=$(date +"%Y%m%d_%H%M%S")
-logpath="./${bwtype}_blaslt_release_eval/${current_time}__${port}"
+logpath="./${bwtype}_release_eval/${current_time}__${port}"
 mkdir -p "${logpath}"
 logfile="${logpath}/eval.log"
 info "logpath=${logpath}  enable_thinking=${enable_thinking}  datasets=${datasets_csv}"

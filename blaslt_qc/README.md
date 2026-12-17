@@ -1,4 +1,4 @@
-# blaslt_qc — libhipblaslt 专项质检
+﻿# blaslt_qc — libhipblaslt 专项质检
 
 针对 BW1101 / BW1100 / BW1000 上 `libhipblaslt.so.0.10` BF16 静默算错的发版验收三件套。
 
@@ -59,7 +59,7 @@ python3 step2_feature_slice.py --json step2_vl_asr.json
 
 | 脚本 | 用途 |
 |------|------|
-| `blaslt_release_eval.sh` | 发版验收裁剪版，默认数据集锁定 humaneval / gpqa_diamond / real_world_qa / math_vista / wenet_speech |
+| `release_eval.sh` | 发版验收裁剪版，默认数据集锁定 humaneval / gpqa_diamond / real_world_qa / math_vista / wenet_speech |
 | `evalscope_more_client.sh` | 完整版模板（用户现有脚本），支持 thinking 开关、自定义数据集列表、max_tokens 自动钳制 |
 
 #### 前置（进容器后）
@@ -73,19 +73,19 @@ vLLM / SGLang 服务已在容器内启动好，端口 = 脚本顶部 `port`。
 #### 发版验收跑法（进容器后）
 
 ```bash
-# 改 blaslt_release_eval.sh 顶部配置区：
+# 改 release_eval.sh 顶部配置区：
 #   model_path  → 你的模型路径
 #   port        → 服务实际端口
 #   base_data_path → EvalScope 数据集根
 
 # enable_thinking=false → 默认 BW 上大多数模型
-bash blaslt_release_eval.sh
+bash release_eval.sh
 
 # enable_thinking=true → QWen3.x 推理模型
-bash blaslt_release_eval.sh true
+bash release_eval.sh true
 
 # 指定子集
-bash blaslt_release_eval.sh false "humaneval,gpqa_diamond,math_vista"
+bash release_eval.sh false "humaneval,gpqa_diamond,math_vista"
 ```
 
 #### EvalScope 关键命令（脚本内部）

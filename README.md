@@ -1,4 +1,4 @@
-# acc_case
+﻿# acc_case
 
 发版镜像质检用例集（**纯质检，不修，不绕过**）。
 
@@ -16,7 +16,7 @@ acc_case/
 │   ├── step1_unit.py                Step 1 金标准（纯 PyTorch，零 vLLM 依赖）
 │   ├── step2_feature_slice.py       Step 2 场景化探测（VL patch / ASR encoder）
 │   ├── step3_eval_scope/            Step 3 正式发版验收（EvalScope bash，必用）
-│   │   ├── blaslt_release_eval.sh       发版验收裁剪版
+│   │   ├── release_eval.sh       发版验收裁剪版
 │   │   ├── evalscope_more_client.sh     完整版模板
 │   │   └── ...
 │   ├── step3_release_eval.py        Step 3 快速 smoke（DEPRECATED，手动检查用）
@@ -72,7 +72,7 @@ python3 step2_feature_slice.py --json step2_vl_asr.json  2>&1 | tee step2_vl_asr
 pip install evalscope -i https://pypi.mirrors.ustc.edu.cn/simple/ --trusted-host pypi.mirrors.ustc.edu.cn
 ```
 
-**改配置**（`blaslt_qc/step3_eval_scope/blaslt_release_eval.sh` 顶部三个值）：
+**改配置**（`blaslt_qc/step3_eval_scope/release_eval.sh` 顶部三个值）：
 ```bash
 model_path="/model/qwen3.5/Qwen3.5-35B-A3B"   # ← 改成你的模型
 port=8835                                      # ← 改成服务实际端口
@@ -84,13 +84,13 @@ base_data_path="/das_dataset/eval_datas"
 cd /path/to/acc_case/blaslt_qc/step3_eval_scope/
 
 # 默认：humaneval / gpqa_diamond / real_world_qa / math_vista / wenet_speech
-bash blaslt_release_eval.sh
+bash release_eval.sh
 
 # enable_thinking=true → 推理模型
-bash blaslt_release_eval.sh true
+bash release_eval.sh true
 
 # 指定子集
-bash blaslt_release_eval.sh false "humaneval,gpqa_diamond,math_vista"
+bash release_eval.sh false "humaneval,gpqa_diamond,math_vista"
 ```
 
 **EvalScope 自动能力**（脚本内置）：
