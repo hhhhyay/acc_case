@@ -874,6 +874,8 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
 def run_series(series: str, served_model: str, base_url: str,
                timeout: int, only: str, report_dir: Path) -> dict:
     cases = CASES_BY_SERIES.get(series, CASES_BY_SERIES["generic"])
+    report_dir = Path(report_dir)
+    report_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for i, case in enumerate(cases):
         cat = case.get("category", "basic")
@@ -885,7 +887,12 @@ def run_series(series: str, served_model: str, base_url: str,
         name = case["name"]
         method = case.get("method", "POST")
         path = case["path"]
-        url = base_url.rstrip("/") + path
+        # URL 归一化：base_url 可能带 /v1（如 http://host:8000/v1），
+        # 而 path 也已含 /v1/...，必须去掉重复的 /v1 前缀
+        _root = base_url.rstrip("/")
+        if _root.endswith("/v1"):
+            _root = _root[: -len("/v1")]
+        url = _root + path
 
         # 填充 model 名到 JSON (rerank/embedding 专项端点需要)
         body_json = case.get("json") or {}
