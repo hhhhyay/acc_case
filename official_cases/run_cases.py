@@ -2892,7 +2892,10 @@ def main():
     # ---- 模型身份以服务自报为准（/v1/models），命令行仅作兜底 ----
     server_info = fetch_served_model(args.base_url, args.timeout)
     if server_info is None:
-        print(f"[ERROR] 无法访问 {args.base_url}/v1/models，服务未就绪", file=sys.stderr)
+        _u = args.base_url.rstrip("/")
+        if _u.endswith("/v1"):
+            _u = _u[: -len("/v1")]
+        print(f"[ERROR] 无法访问 {_u}/v1/models，服务未就绪", file=sys.stderr)
         sys.exit(2)
 
     server_id = server_info.get("id") or ""
