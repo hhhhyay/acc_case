@@ -33,7 +33,8 @@ for backend in ("vllm", "sglang"):
         rep = run_cases.run_series(
             series, model, base_url, 10, "all",
             tmpdir / f"{backend}_{series}", backend=backend,
-            vision_capable=True,   # mock 恒返回 200，直接打开多模态覆盖
+            modalities={"image": True, "video": True, "audio": True},
+            media=run_cases.MEDIA_OFFLINE | {"video": "data:video/mp4;base64,AAAA"},
         )
         s = rep["summary"]
         overall_fail += s["fail"]

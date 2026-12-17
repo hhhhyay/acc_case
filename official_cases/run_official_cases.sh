@@ -36,6 +36,9 @@ REPORT_DIR=""
 CURL_EXTRA="-s -m ${TIMEOUT}"
 BACKEND="vllm"    # vllm / sglang；sglang 会跑专有的顶层 reasoning_effort 与负向用例
 VISION="auto"     # auto / yes / no；auto 时从 --model 目录的 config.json 探测视觉能力
+AUDIO="auto"      # auto / yes / no；音频能力探测
+MEDIA_MODE="official"  # official=官方文档示例URL / offline=内嵌base64(无外网) / dir=本地文件
+MEDIA_DIR=""      # MEDIA_MODE=dir 时读取 test.png/test.mp4/test.wav
 
 # ---- 解析 ----
 while [[ $# -gt 0 ]]; do
@@ -47,6 +50,9 @@ while [[ $# -gt 0 ]]; do
         --timeout) TIMEOUT="$2";     shift 2 ;;
         --backend) BACKEND="$2";     shift 2 ;;
         --vision)  VISION="$2";      shift 2 ;;
+        --audio)   AUDIO="$2";       shift 2 ;;
+        --media-mode) MEDIA_MODE="$2"; shift 2 ;;
+        --media-dir)  MEDIA_DIR="$2";  shift 2 ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
 done
@@ -110,6 +116,9 @@ python3 "${SCRIPT_DIR}/run_cases.py" \
     --backend "$BACKEND" \
     $([[ -n "$MODEL_PATH" ]] && echo --model-path "$MODEL_PATH") \
     --vision "$VISION" \
+    --audio "$AUDIO" \
+    --media-mode "$MEDIA_MODE" \
+    $([[ -n "$MEDIA_DIR" ]] && echo --media-dir "$MEDIA_DIR") \
     --report-dir "$REPORT_DIR" \
     --curl-extra "$CURL_EXTRA" \
     --cases-dir "${SCRIPT_DIR}/cases"
