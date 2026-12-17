@@ -24,8 +24,8 @@ port=8835
 batch=64
 limit=None                                     # None=全量，int=前N条，float=前N%
 
-# 数据集根目录（EvalScope 内置数据集自动下载；自定义数据集放在这个根下）
-base_data_path="/das_dataset/eval_datas"
+# 数据集根目录
+base_data_path="/public/opendas/DL_DATA/das_dataset/eval_datas"
 
 # 发版验收默认数据集（覆盖 VL + ASR + 代码 + 推理）
 default_enable_thinking=false
@@ -41,15 +41,37 @@ declare -A dataset_batches=(
     [wenet_speech]=16
 )
 
-# 按数据集覆盖 generation_config（只写差异 JSON）
-declare -A dataset_generation_configs=()
+# ────────────────────────────────────────────────────────────────
+# EvalScope 扩展字段 —— 传法速查（详见脚本底部注释块）
+#
+#  generation_config 扩展（max_tokens / temperature / top_p / reasoning_effort）
+#    ↓ 塞在 dataset_generation_configs 里，只写差异 JSON 片段
+#
+#  dataset-args 扩展（filters / subset_list / max_samples / dataset_id）
+#    ↓ 塞在 dataset_configs_json 里，完整 JSON 对象
+# ────────────────────────────────────────────────────────────────
 
-# dataset-args 的"扁平 key=value"片段
+# 【A】generation_config 扩展字段
+#  截图里 EvalScope 的 max_tokens / temperature / top_p / reasoning_effort 都往这里塞
+#  格式：[数据集名]='{"key":"val",...}'  ← 只写和模板不同的部分，脚本会自动 deep_merge
+#
+#  示例（按需取消注释）：
+#    [humaneval]='{"max_tokens":20480,"temperature":0,"top_p":0.95}'
+#    [gpqa_diamond]='{"max_tokens":131072,"reasoning_effort":"low"}'
+#    [math_vista]='{"max_tokens":65536}'
+declare -A dataset_generation_configs=(
+    # [humaneval]='{"max_tokens":20480}',
+    # [gpqa_diamond]='{"max_tokens":20480,"reasoning_effort":"low"}',
+)
+
+# 【B】dataset-args 扁平 key=value（简单字段）
 declare -A dataset_configs=(
     [humaneval]="review_timeout=30"
 )
 
-# dataset-args 的 JSON 片段（原样合并进 --dataset-args）
+# 【C】dataset-args JSON 片段（复杂嵌套字段，原样合并进 --dataset-args）
+#  截图里的 filters / subset_list 往这里塞
+#  格式：[数据集名]='{"k":"v","k2":[...]}'
 declare -A dataset_configs_json=(
     [wenet_speech]='{"subset_list":["dev","test_meeting"],"filters":{"remove_until":"<asr_text>"}}'
 )
