@@ -7,17 +7,20 @@
 #   - 汇总 PASS/FAIL 报告
 #
 # 用法:
-#   # 已经在跑服务，直接给模型路径
-#   bash run_official_cases.sh --model /model/Qwen3.5-35B-A3B --url http://127.0.0.1:8000/v1
+#   # vLLM 服务
+#   bash run_official_cases.sh --model /model/Qwen3.5-35B-A3B --url http://127.0.0.1:8000/v1 --backend vllm
 #
-#   # SGLang 服务（默认端口 30000）
-#   bash run_official_cases.sh --model /model/deepseek-v4.1 --url http://127.0.0.1:30000/v1
+#   # SGLang 服务（默认端口 30000；会跑顶层 reasoning_effort 与负向用例）
+#   bash run_official_cases.sh --model /model/deepseek-v4.1 --url http://127.0.0.1:30000/v1 --backend sglang
 #
 #   # 只想跑某个特定系列的全部用例（跳过自动识别）
 #   bash run_official_cases.sh --series qwen --url http://127.0.0.1:8000/v1
 #
 #   # 只跑基础用例（跳过 VL/ASR 专项端点，省时间）
 #   bash run_official_cases.sh --model /model/Qwen3.5-35B-A3B --url http://127.0.0.1:8000/v1 --only basic
+#
+#   # 强制指定视觉能力（默认 auto 从 config.json 探测）
+#   bash run_official_cases.sh --model /model/Qwen3-VL-32B --url ... --vision yes
 # =============================================================================
 
 set -uo pipefail
@@ -31,6 +34,8 @@ ONLY="all"        # all / basic / endpoints  端点用例（rerank/embed/transcr
 TIMEOUT=60        # 单条 case 超时秒
 REPORT_DIR=""
 CURL_EXTRA="-s -m ${TIMEOUT}"
+BACKEND="vllm"    # vllm / sglang；sglang 会跑专有的顶层 reasoning_effort 与负向用例
+VISION="auto"     # auto / yes / no；auto 时从 --model 目录的 config.json 探测视觉能力
 
 # ---- 解析 ----
 while [[ $# -gt 0 ]]; do
@@ -40,6 +45,8 @@ while [[ $# -gt 0 ]]; do
         --series)  SERIES_OVERRIDE="$2"; shift 2 ;;
         --only)    ONLY="$2";        shift 2 ;;
         --timeout) TIMEOUT="$2";     shift 2 ;;
+        --backend) BACKEND="$2";     shift 2 ;;
+        --vision)  VISION="$2";      shift 2 ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
 done
@@ -68,6 +75,7 @@ fi
 echo "========== 识别结果 =========="
 [[ -n "$MODEL_PATH" ]] && echo "模型路径 : $MODEL_PATH"
 echo "Base URL : $BASE_URL"
+echo "后端     : $BACKEND"
 echo "系列     : $SERIES"
 echo "==============================="
 
@@ -99,6 +107,9 @@ python3 "${SCRIPT_DIR}/run_cases.py" \
     --base-url "$BASE_URL" \
     --timeout "$TIMEOUT" \
     --only "$ONLY" \
+    --backend "$BACKEND" \
+    $([[ -n "$MODEL_PATH" ]] && echo --model-path "$MODEL_PATH") \
+    --vision "$VISION" \
     --report-dir "$REPORT_DIR" \
     --curl-extra "$CURL_EXTRA" \
     --cases-dir "${SCRIPT_DIR}/cases"

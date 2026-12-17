@@ -226,6 +226,37 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "desc": "官方推荐采样 (thinking 模式: temp=1.0 top_p=0.95)",
         },
         {
+            "name": "sglang_top_level_effort",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "What is 15% of 240?"}],
+                "reasoning_effort": "high",
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "top_k": 20,
+                "presence_penalty": 0.0,
+                "max_tokens": 2048,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "SGLang 顶层 reasoning_effort + top_k 扩展参数 (Qwen4 官方用例)",
+        },
+        {
+            "name": "sglang_conflict_thinking_off_vs_effort",
+            "category": "negative",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "model_match": "qwen[-_]?4|qwen4",
+            "json": {
+                "messages": [{"role": "user", "content": "Hi"}],
+                "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "high"},
+            },
+            # Qwen4 官方明确：enable_thinking=false 与 reasoning_effort=high 矛盾 → 报错拒绝
+            "expect": {"http_in": [400, 422, 500]},
+            "desc": "负向: Qwen4 enable_thinking=false + reasoning_effort=high 应报错 (仅 SGLang + Qwen4)",
+        },
+        {
             "name": "tool_calling_basic",
             "category": "tool",
             "path": "/v1/chat/completions",
@@ -596,7 +627,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "desc": "reasoning_effort=no_think (直接回答)",
         },
         {
-            "name": "think_high",
+            "name": "skip_think_high",
             "category": "thinking",
             "path": "/v1/chat/completions",
             "json": {
@@ -608,6 +639,25 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             },
             "expect": {"http": 200, "content_nonempty": True},
             "desc": "reasoning_effort=high (Hy3 默认档, Hy4 显式指定)",
+            # SGLang 下 reasoning_effort 是请求顶层字段，不是 chat_template_kwargs
+            "sglang_override": {
+                "chat_template_kwargs": None,
+                "reasoning_effort": "high",
+            },
+        },
+        {
+            "name": "sglang_reject_effort_max",
+            "category": "negative",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "model_match": r"hy[-_]?3\b",
+            "json": {
+                "messages": [{"role": "user", "content": "Hi"}],
+                "reasoning_effort": "max",
+            },
+            # Hy3 不支持 max 档，SGLang 应直接拒绝（4xx）
+            "expect": {"http_in": [400, 422, 500]},
+            "desc": "负向: Hy3 拒绝 reasoning_effort=max (仅 SGLang)",
         },
         {
             "name": "models_endpoint",
@@ -808,10 +858,47 @@ def _curl(url: str, json_body: dict | None = None, method: str = "POST",
         return 0, f"requests error: {e}", latency
 
 
+def detect_vision_capable(model_path: str | None) -> bool | None:
+    """从模型 config.json 探测是否支持视觉输入。
+
+    返回 True / False / None（无法判断）。
+    """
+    if not model_path:
+        return None
+    cfg_path = Path(model_path) / "config.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+    # 显式视觉相关字段
+    for key in ("vision_config", "image_token_id", "mm_vision_tower", "vision_tower"):
+        if key in cfg:
+            return True
+    # architectures 里带 VL / Vision / Omni 的也算多模态
+    archs = " ".join(cfg.get("architectures") or []).lower()
+    if any(k in archs for k in ("vl", "vision", "omni", "multimodal")):
+        return True
+    # 有文本模型典型字段且明确无视觉 → 视为纯文本
+    if cfg.get("model_type"):
+        return False
+    return None
+
+
 def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
     """判定 case 是否通过，返回 (passed, reasons)"""
     reasons: list[str] = []
     passed = True
+
+    # 负向用例：期望 4xx 拒绝（如 SGLang Hy3 拒绝 reasoning_effort=max）
+    if expect.get("http_in"):
+        allowed = expect["http_in"]
+        if http_code not in allowed:
+            passed = False
+            reasons.append(f"HTTP {http_code} (期望 {allowed} 之一)")
+        return passed, reasons
 
     expected_http = expect.get("http", 200)
     if http_code != expected_http:
@@ -872,13 +959,17 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
 
 
 def run_series(series: str, served_model: str, base_url: str,
-               timeout: int, only: str, report_dir: Path) -> dict:
+               timeout: int, only: str, report_dir: Path, backend: str = "vllm",
+               vision_capable: bool | None = None) -> dict:
     cases = CASES_BY_SERIES.get(series, CASES_BY_SERIES["generic"])
     report_dir = Path(report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for i, case in enumerate(cases):
         cat = case.get("category", "basic")
+        # 后端过滤：case 可声明 backends 限定只在某些后端跑
+        if case.get("backends") and backend not in case["backends"]:
+            continue
         if only == "basic" and cat in ("endpoint",):
             continue  # 只跑 basic 时跳过专项端点
         if only == "endpoints" and cat != "endpoint":
@@ -887,6 +978,29 @@ def run_series(series: str, served_model: str, base_url: str,
         name = case["name"]
         method = case.get("method", "POST")
         path = case["path"]
+
+        # 多模态用例：按探测到的视觉能力决定是否跑（避免纯文本模型误报）
+        if cat == "multimodal" and case.get("requires_vision", True):
+            if vision_capable is False:
+                reason = "模型 config.json 未声明视觉能力，跳过多模态用例"
+                results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
+                print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
+                continue
+            if vision_capable is None:
+                reason = "未探测到视觉能力（未提供 --model-path 或 config 无视觉字段）"
+                results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
+                print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
+                continue
+
+        # 模型限定：某些用例是特定模型（如 Qwen4 / Hy3）的专属行为，
+        # 套到其它模型上会产生误报，不匹配就 SKIP
+        mm = case.get("model_match")
+        if mm and not re.search(mm, served_model, re.IGNORECASE):
+            reason = f"仅适用于模型 /{mm}/，当前 {served_model}"
+            results.append({"name": name, "category": cat, "status": "SKIP", "reason": reason})
+            print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({reason})")
+            continue
+
         # URL 归一化：base_url 可能带 /v1（如 http://host:8000/v1），
         # 而 path 也已含 /v1/...，必须去掉重复的 /v1 前缀
         _root = base_url.rstrip("/")
@@ -895,7 +1009,14 @@ def run_series(series: str, served_model: str, base_url: str,
         url = _root + path
 
         # 填充 model 名到 JSON (rerank/embedding 专项端点需要)
-        body_json = case.get("json") or {}
+        body_json = json.loads(json.dumps(case.get("json") or {}))  # 深拷贝，避免污染 case 定义
+        # SGLang 后端覆盖：某些参数在 SGLang 下是请求顶层字段
+        if backend == "sglang" and case.get("sglang_override"):
+            for k, v in case["sglang_override"].items():
+                if v is None:
+                    body_json.pop(k, None)      # None 表示删除该字段
+                else:
+                    body_json[k] = v
         if "model" in body_json and body_json["model"] == "":
             body_json["model"] = served_model
         # chat/completions 端点显式加 model 字段（OpenAI 兼容端点需要）
@@ -936,6 +1057,7 @@ def run_series(series: str, served_model: str, base_url: str,
 
     return {
         "series": series,
+        "backend": backend,
         "served_model": served_model,
         "base_url": base_url,
         "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -959,6 +1081,12 @@ def main():
     ap.add_argument("--report-dir", required=True)
     ap.add_argument("--curl-extra", default="")
     ap.add_argument("--cases-dir", default="")
+    ap.add_argument("--backend", choices=["vllm", "sglang"], default="vllm",
+                    help="推理后端；决定 SGLang 专有用例与参数形态（reasoning_effort 顶层等）")
+    ap.add_argument("--model-path", default="",
+                    help="本地模型目录，用于探测视觉能力（决定是否跑多模态用例）")
+    ap.add_argument("--vision", choices=["auto", "yes", "no"], default="auto",
+                    help="视觉能力：auto=从 config.json 探测，yes/no=强制")
     args = ap.parse_args()
 
     report_dir = Path(args.report_dir)
@@ -969,9 +1097,18 @@ def main():
         print(f"[WARN] 未知 series={series}, 回退到 generic", file=sys.stderr)
         series = "generic"
 
+    if args.vision == "yes":
+        vision_capable: bool | None = True
+    elif args.vision == "no":
+        vision_capable = False
+    else:
+        vision_capable = detect_vision_capable(args.model_path or None)
+
     print(f"\n🚀 开始跑 official cookbook cases")
+    print(f"   backend    = {args.backend}")
     print(f"   series     = {series}")
     print(f"   model      = {args.served_model}")
+    print(f"   vision     = {vision_capable}")
     print(f"   url        = {args.base_url}")
     print(f"   timeout    = {args.timeout}s")
     print(f"   only       = {args.only}")
@@ -985,6 +1122,8 @@ def main():
         timeout=args.timeout,
         only=args.only,
         report_dir=report_dir,
+        backend=args.backend,
+        vision_capable=vision_capable,
     )
 
     # 写 JSON 报告
