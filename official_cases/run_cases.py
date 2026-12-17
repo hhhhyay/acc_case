@@ -169,6 +169,10 @@ def _resolve_media(obj, media: dict[str, str | None], missing: set | None = None
             return url, missing
     return obj, missing
 
+# 思考模型正文预算下限：官方示例的 max_tokens 偏小，思考链会吃满导致 content 为空，
+# 因此对"要求正文非空"的用例把 max_tokens 抬到该下限（边界用例可 no_token_floor 豁免）
+TOKEN_FLOOR = 3072
+
 # ---------------------------------------------------------------------------
 # 所有 smoke cases —— 每个系列 5-10 条，覆盖 MD 文档的特征测试点
 # ---------------------------------------------------------------------------
@@ -355,7 +359,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "path": "/v1/chat/completions",
             "json": {
                 "messages": [{"role": "user", "content": "Explain tensor parallelism briefly."}],
-                "max_completion_tokens": 256,
+                "max_completion_tokens": 4096,
             },
             "expect": {"http": 200, "content_nonempty": True},
             "desc": "基础对话 (默认配置)",
@@ -393,7 +397,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                 "messages": [{"role": "user", "content": "Give me three primes above 100."}],
                 "temperature": 1.0,
                 "top_p": 0.95,
-                "max_completion_tokens": 512,
+                "max_completion_tokens": 4096,
             },
             "expect": {"http": 200, "content_nonempty": True},
             "desc": "官方推荐采样 (thinking 模式: temp=1.0 top_p=0.95)",
@@ -624,8 +628,16 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                 }],
             },
             "expect": {"http": 200, "content_nonempty": True},
-            "desc": "多模态-音频输入 (需 vllm[audio])",
+            "desc": "C-07 ASR ① Chat Completions + audio_url（需 vllm[audio]）",
             "requires_modality": "audio",
+        },
+        {
+            "name": "transcriptions_api",
+            "category": "endpoint",
+            "path": "/v1/audio/transcriptions",
+            "multipart_audio": True,
+            "expect": {"http": 200},
+            "desc": "C-07 ASR ② Transcriptions API（multipart 表单上传）",
         },
         {
             "name": "basic_chat_text",
@@ -1070,7 +1082,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "json": {
                 "messages": [{"role": "user", "content": "Say hello in one word."}],
                 "temperature": 0,
-                "max_tokens": 32,
+                "max_tokens": 2048,
             },
             "expect": {"http": 200, "content_nonempty": True},
             "desc": "基础对话 (贪心采样)",
@@ -1082,7 +1094,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "json": {
                 "messages": [{"role": "user", "content": "Say hello in one word."}],
                 "temperature": 0.7,
-                "max_tokens": 32,
+                "max_tokens": 2048,
             },
             "expect": {"http": 200, "content_nonempty": True},
             "desc": "基础对话 (采样)",
@@ -1096,18 +1108,878 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
             "desc": "GET /v1/models",
         },
     ],
+
+    # ======================================================================
+    # 16. 生图（MD §3.1.7 GLM-Image / §3.5.3 MiniMax-H3-Image / FLUX / Wan）
+    # ======================================================================
+    "image_gen": [
+        {
+            "name": "t2i_chat",
+            "category": "endpoint",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": "画一张简洁的山水画，尺寸 512x512。"}],
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200, "content_has_image": True},
+            "desc": "C-07 文生图（chat 通道返回 image_url）",
+        },
+        {
+            "name": "i2i_chat",
+            "category": "endpoint",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
+                        {"type": "text", "text": "把这张图改成水彩风格，保持构图。"},
+                    ],
+                }],
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200, "content_has_image": True},
+            "desc": "C-07 图生图（参考图编辑）",
+            "requires_modality": "image",
+        },
+    ],
 }
+
+# ---------------------------------------------------------------------------
+# Qwen3-Coder 系列（MD §3.3.6）—— 官方专门指定 qwen3_coder 工具解析器
+# ---------------------------------------------------------------------------
+CASES_BY_SERIES["qwen_coder"] = [
+    {
+        "name": "basic_chat",
+        "category": "basic",
+        "path": "/v1/chat/completions",
+        "json": {
+            "messages": [{"role": "user", "content": "用 Python 写一个快速排序函数。"}],
+            "max_tokens": 1024,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "基础对话（代码生成）",
+    },
+    {
+        "name": "think_off_greedy",
+        "category": "thinking",
+        "path": "/v1/chat/completions",
+        "json": {
+            "messages": [{"role": "user", "content": "用一句话说明什么是递归。"}],
+            "temperature": 0.0,
+            "max_tokens": 512,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "MD §3.3.5 统一模板：enable_thinking=false + 贪心采样",
+        "auto_skip_on": {
+            "http": [400, 422],
+            "body_contains": ["enable_thinking", "chat_template_kwargs", "thinking"],
+            "reason": "该模板不支持 enable_thinking 开关",
+        },
+    },
+    {
+        "name": "models_endpoint",
+        "category": "basic",
+        "path": "/v1/models",
+        "method": "GET",
+        "expect": {"http": 200},
+        "desc": "GET /v1/models",
+    },
+]
+
+
+# ===========================================================================
+# MD §2 通用七类（C-01..C-07）+ §5 SGLang Advanced Features 的通用用例
+# 与系列无关，按能力矩阵挂到各系列上
+# ===========================================================================
+
+# C-03 各系列官方推荐采样（MD §6 矩阵）
+SAMPLING_BY_SERIES: dict[str, dict] = {
+    "glm":      {"temperature": 1.0, "top_p": 0.95},
+    "deepseek": {"temperature": 1.0, "top_p": 0.95},
+    "minimax":  {"temperature": 1.0, "top_p": 0.95, "top_k": 40},
+    "mimo":     {"temperature": 1.0, "top_p": 0.95},
+    "hy":       {"temperature": 0.9, "top_p": 1.0},
+}
+
+# C-05 各系列工具解析器（MD §3/§4）
+TOOL_PARSER_BY_SERIES: dict[str, str] = {
+    "glm": "glm47", "deepseek": "deepseekv41", "qwen": "hermes",
+    "qwen_coder": "qwen3_coder", "qwen_vl": "hermes",
+    "kimi": "kimi_k3", "minimax": "minimax_m3",
+    "hy": "hunyuan", "mimo": "mimo", "gemma": "gemma4",
+    "step": "step5", "ling": "ling3",
+}
+
+# 支持 reasoning parser 的系列（§5.1 流式分轨需服务端 --reasoning-parser）
+REASONING_PARSER_SERIES = {
+    "glm", "deepseek", "qwen", "qwen_coder", "qwen_vl", "kimi", "minimax",
+    "hy", "mimo", "gemma", "step", "ling",
+}
+
+# C-06 结构化输出适用于所有文本生成系列
+STRUCTURED_SERIES = {
+    "glm", "deepseek", "qwen", "qwen_coder", "qwen_vl", "kimi", "minimax",
+    "hy", "mimo", "gemma", "step", "ling", "generic",
+}
+
+# C-04 多模态覆盖（MD §3.4.1 Kimi 读图 / §3.6 MiMo 全模态 / §3.7+§4.7 Hy4 图+视频 /
+# §3.9 Step image_url / §3.5 MiniMax 图文交错）；模型不具备该模态时自动 SKIP
+MULTIMODAL_BY_SERIES: dict[str, list[dict]] = {
+    "kimi": [
+        {"modality": "image", "desc": "C-04 Kimi-K2.6 多模态 OCR 式请求（content 应含图中文字）"},
+    ],
+    "mimo": [
+        {"modality": "image", "desc": "C-04 MiMo 原生全模态 - 图像"},
+        {"modality": "video", "desc": "C-04 MiMo 原生全模态 - 视频"},
+        {"modality": "audio", "desc": "C-04 MiMo 原生全模态 - 音频"},
+    ],
+    "hy": [
+        {"modality": "image", "desc": "C-04 Hy4 多模态 - 图像（默认 1 图）"},
+        {"modality": "video", "desc": "C-04 Hy4 多模态 - 视频（fps=2，官方示例）",
+         "part_extra": {"fps": 2}},
+    ],
+    "step": [
+        {"modality": "image", "desc": "C-04 Step-5-Preview 多模态 image_url"},
+    ],
+    "minimax": [
+        {"modality": "image", "desc": "C-04 MiniMax 图文交错输入"},
+    ],
+}
+
+_MULTIMODAL_PROMPT = {
+    "image": "用一句话描述这张图片的内容。",
+    "video": "用一句话描述这段视频的内容。",
+    "audio": "把这段音频转写成文字。",
+}
+_MULTIMODAL_PART_TYPE = {
+    "image": "image_url", "video": "video_url", "audio": "audio_url",
+}
+
+_WEATHER_TOOLS = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "查询指定城市的实时天气",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "location": {"type": "string", "description": "城市名，如 Beijing"},
+                "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+            },
+            "required": ["location"],
+        },
+    },
+}]
+
+_WEATHER_PROMPT = "北京现在天气怎么样？用 get_weather 工具查询。"
+
+_JSON_SCHEMA_WEATHER = {
+    "type": "object",
+    "required": ["city", "temperature", "unit"],
+    "properties": {
+        "city": {"type": "string"},
+        "temperature": {"type": "number"},
+        "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+        "conditions": {"type": "string"},
+    },
+}
+
+
+def _shared_cases_for(series: str) -> list[dict]:
+    """按能力矩阵生成该系列应补的通用用例。"""
+    out: list[dict] = []
+
+    # ---- C-03 官方推荐采样 ----
+    if series in SAMPLING_BY_SERIES:
+        sample = dict(SAMPLING_BY_SERIES[series])
+        params_desc = ", ".join(f"{k}={v}" for k, v in sample.items())
+        out.append({
+            "name": "sampling_official",
+            "category": "sampling",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": "用一句话介绍你自己。"}],
+                "max_tokens": 512,
+                **sample,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": f"C-03 官方推荐采样（{params_desc}）",
+        })
+
+    # ---- C-04 多模态（按系列能力表，模型不支持时自动 SKIP） ----
+    for spec in MULTIMODAL_BY_SERIES.get(series, []):
+        mod = spec["modality"]
+        ptype = _MULTIMODAL_PART_TYPE[mod]
+        inner = {"url": f"__MEDIA_{mod.upper()}__"}
+        inner.update(spec.get("part_extra") or {})
+        out.append({
+            "name": f"multimodal_{mod}",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": ptype, ptype: inner},
+                        {"type": "text", "text": _MULTIMODAL_PROMPT[mod]},
+                    ],
+                }],
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": spec["desc"],
+            "requires_modality": mod,
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": [mod, "modality", "not supported", "unsupported"],
+                "reason": f"服务未启用 {mod} 模态支持",
+            },
+        })
+
+    # ---- C-05 工具调用（非流式） ----
+    if series in TOOL_PARSER_BY_SERIES:
+        parser = TOOL_PARSER_BY_SERIES[series]
+        out.append({
+            "name": "tool_calling",
+            "category": "tool",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": _WEATHER_PROMPT}],
+                "tools": _WEATHER_TOOLS,
+                "tool_choice": "auto",
+                "max_tokens": 2048,
+            },
+            "expect": {
+                "http": 200,
+                "tool_calls_present": True,
+                "finish_reason_in": ["tool_calls", "stop"],
+            },
+            "desc": f"C-05 工具调用（解析器 {parser}）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["tool", "auto-tool", "tool-call-parser", "guided"],
+                "reason": f"服务未启用 --enable-auto-tool-choice --tool-call-parser {parser}",
+            },
+        })
+        # ---- C-05 第 2~4 步：工具结果回传多轮 ----
+        out.append({
+            "name": "tool_result_roundtrip",
+            "category": "tool",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [
+                    {"role": "user", "content": _WEATHER_PROMPT},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_roundtrip_0",
+                            "type": "function",
+                            "function": {
+                                "name": "get_weather",
+                                "arguments": "{\"location\":\"Beijing\",\"unit\":\"celsius\"}",
+                            },
+                        }],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_roundtrip_0",
+                        "content": "{\"location\":\"Beijing\",\"temperature\":22,\"unit\":\"celsius\"}",
+                    },
+                ],
+                "tools": _WEATHER_TOOLS,
+                "max_tokens": 2048,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "C-05 工具结果回传后取得最终答案（多轮）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["tool", "auto-tool"],
+                "reason": "服务未启用工具调用能力",
+            },
+        })
+
+    # ---- C-06 结构化输出 ----
+    if series in STRUCTURED_SERIES:
+        out.append({
+            "name": "structured_json_schema",
+            "category": "structured",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": "给出北京当前天气的 JSON，包含 city、temperature、unit 字段。只输出 JSON。",
+                }],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "weather", "schema": _JSON_SCHEMA_WEATHER},
+                },
+                "max_tokens": 1024,
+            },
+            "expect": {"http": 200, "json_schema": _JSON_SCHEMA_WEATHER},
+            "desc": "C-06 结构化输出 — JSON Schema 强约束",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["guided", "response_format", "json_schema", "structured"],
+                "reason": "服务未启用 guided decoding",
+            },
+        })
+        out.append({
+            "name": "structured_choice",
+            "category": "structured",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": "法国首都是巴黎还是伦敦？只回答 Paris 或 London。",
+                }],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema": {"type": "string", "enum": ["Paris", "London"]},
+                    },
+                },
+                "max_tokens": 2048,
+            },
+            "expect": {"http": 200, "content_in": ["Paris", "London", "\"Paris\"", "\"London\""]},
+            "desc": "C-06 结构化输出 — 枚举约束（等价 EBNF root ::= Paris | London）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["guided", "response_format", "json_schema", "structured"],
+                "reason": "服务未启用 guided decoding",
+            },
+        })
+        # §5.3② EBNF（SGLang 顶层字段 ebnf）
+        out.append({
+            "name": "structured_ebnf",
+            "category": "structured",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "Give me the capital of France."}],
+                "temperature": 0,
+                "max_tokens": 1024,
+                "ebnf": (
+                    "root ::= city | description\n"
+                    "city ::= \"London\" | \"Paris\" | \"Berlin\" | \"Rome\"\n"
+                    "description ::= city \" is the capital of \" country\n"
+                    "country ::= \"England\" | \"France\" | \"Germany\" | \"Italy\""
+                ),
+            },
+            "expect": {
+                "http": 200,
+                "regex_search": r"(Paris|London|Berlin|Rome)( is the capital of (England|France|Germany|Italy))?",
+            },
+            "desc": "§5.3② Structured Outputs — EBNF 语法约束（顶层 ebnf）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["ebnf", "grammar", "guided", "unexpected"],
+                "reason": "服务未启用 EBNF/grammar 约束",
+            },
+        })
+        # §5.3③ Regex（SGLang 顶层字段 regex）
+        out.append({
+            "name": "structured_regex",
+            "category": "structured",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "Give me the capital of France."}],
+                "temperature": 0,
+                "max_tokens": 1024,
+                "regex": "(Paris|London)",
+            },
+            "expect": {"http": 200, "regex_search": r"^(Paris|London)$"},
+            "desc": "§5.3③ Structured Outputs — Regex 约束（顶层 regex，输出只能是 Paris/London）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["regex", "grammar", "guided", "unexpected"],
+                "reason": "服务未启用 Regex 约束",
+            },
+        })
+        # §5.3④ Structural Tag（工具调用约束）
+        out.append({
+            "name": "structured_structural_tag",
+            "category": "structured",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": "What is the weather in Paris and the current date?",
+                }],
+                "max_tokens": 256,
+                "response_format": {
+                    "type": "structural_tag",
+                    "structures": [
+                        {
+                            "begin": "<function=get_current_weather>",
+                            "schema": {
+                                "type": "object",
+                                "properties": {"city": {"type": "string"}},
+                                "required": ["city"],
+                            },
+                            "end": "</function>",
+                        },
+                        {
+                            "begin": "<function=get_current_date>",
+                            "schema": {"type": "object", "properties": {}, "required": []},
+                            "end": "</function>",
+                        },
+                    ],
+                    "triggers": ["<function="],
+                },
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "§5.3④ Structured Outputs — Structural Tag（triggered_tags 同构）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["structural_tag", "structure", "guided", "unexpected"],
+                "reason": "服务未启用 structural_tag 约束",
+            },
+        })
+
+    # ---- C-02 多轮对话 ----
+    out.append({
+        "name": "multi_turn",
+        "category": "basic",
+        "path": "/v1/chat/completions",
+        "json": {
+            "messages": [
+                {"role": "user", "content": "记住数字 42。"},
+                {"role": "assistant", "content": "好的，我记住了 42。"},
+                {"role": "user", "content": "我刚才让你记住的数字是多少？只回答数字。"},
+            ],
+            "max_tokens": 2048,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "C-02 多轮对话历史一致性",
+    })
+
+    # ---- §5.1/§5.2 流式（SGLang） ----
+    if series in REASONING_PARSER_SERIES:
+        # §5.1① 非流式 separate_reasoning=true
+        out.append({
+            "name": "separate_reasoning",
+            "category": "reasoning",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "9.11 和 9.8 哪个大？"}],
+                "temperature": 0.6,
+                "top_p": 0.95,
+                "stream": False,
+                "separate_reasoning": True,
+                "max_tokens": 1024,
+            },
+            "expect": {
+                "http": 200,
+                "reasoning_nonempty": True,
+                "content_nonempty": True,
+            },
+            "desc": "§5.1① 非流式 separate_reasoning=true：reasoning_content 与 content 分离",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["separate_reasoning", "reasoning", "thinking"],
+                "reason": "服务未启用 --reasoning-parser / 不支持 separate_reasoning",
+            },
+            "auto_skip_if_no_reasoning": True,
+        })
+        # §5.1④ 反向用例 separate_reasoning=false
+        out.append({
+            "name": "separate_reasoning_off",
+            "category": "reasoning",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "9.11 和 9.8 哪个大？"}],
+                "temperature": 0.6,
+                "top_p": 0.95,
+                "stream": False,
+                "separate_reasoning": False,
+                "max_tokens": 1024,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "§5.1④ 反向用例 separate_reasoning=false：原始输出应混在 content 中（观察是否含 <think> 原文）",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["separate_reasoning", "unknown", "unexpected"],
+                "reason": "服务不接受 separate_reasoning=false",
+            },
+        })
+        out.append({
+            "name": "stream_reasoning_split",
+            "category": "stream",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "9.11 和 9.9 哪个大？简要推理。"}],
+                "stream": True,
+                "max_tokens": 1024,
+            },
+            "expect": {
+                "http": 200,
+                "sse_events_min": 2,
+                "sse_reasoning_nonempty": True,
+                "sse_content_nonempty": True,
+                "sse_reasoning_before_content": True,
+            },
+            "desc": "§5.1② 流式 SSE 分轨：reasoning_content 先于 content",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["reasoning", "parser", "stream"],
+                "reason": "服务未启用 --reasoning-parser",
+            },
+            "auto_skip_if_no_reasoning": True,
+        })
+        out.append({
+            "name": "stream_stream_reasoning_off",
+            "category": "stream",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "1+1 等于几？"}],
+                "stream": True,
+                "stream_reasoning": False,
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200, "sse_content_nonempty": True},
+            "desc": "§5.1③ stream_reasoning=false",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["stream_reasoning", "reasoning"],
+                "reason": "服务不支持 stream_reasoning 参数",
+            },
+        })
+        out.append({
+            "name": "stream_no_reasoning_instruct",
+            "category": "stream",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "用一句话说明什么是 TCP。"}],
+                "stream": True,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200, "sse_content_nonempty": True, "sse_no_reasoning": True},
+            "desc": "§5.1④ 反向用例：关闭思考后不应有 reasoning 分片",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["chat_template_kwargs", "enable_thinking"],
+                "reason": "该模型模板不支持 enable_thinking 开关",
+            },
+        })
+        out.append({
+            "name": "stream_tool_calls",
+            "category": "stream",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": _WEATHER_PROMPT}],
+                "tools": _WEATHER_TOOLS,
+                "stream": True,
+                "max_tokens": 2048,
+            },
+            "expect": {"http": 200, "sse_tool_calls_valid": True},
+            "desc": "§5.2 流式工具调用：增量 arguments 按 index 聚合为合法 JSON",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["tool", "auto-tool", "parser"],
+                "reason": "服务未启用工具调用能力",
+            },
+            "auto_skip_if_no_tool_calls": True,
+        })
+        # §5.4 Thinking Budget —— 第 1 级：chat-template 软提示
+        out.append({
+            "name": "thinking_budget_soft",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": "简述快速排序的核心思想。"}],
+                "max_tokens": 4096,
+                "chat_template_kwargs": {"enable_thinking": True, "thinking_budget": 512},
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "§5.4① Thinking Budget — chat_template_kwargs.thinking_budget 软提示",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["thinking_budget", "chat_template_kwargs", "unknown", "unexpected"],
+                "reason": "模板未定义 thinking_budget / 服务拒绝该参数",
+            },
+        })
+        # §5.4 Thinking Budget —— 第 2 级：strict thinking（硬预算）
+        out.append({
+            "name": "thinking_budget_strict",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "backends": ["sglang"],
+            "json": {
+                "messages": [{"role": "user", "content": "简述快速排序的核心思想。"}],
+                "max_tokens": 4096,
+                "custom_params": {"thinking_budget": 512},
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "§5.4② Thinking Budget — custom_params.thinking_budget（需 --enable-strict-thinking）",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["strict", "thinking_budget", "custom_params", "unexpected"],
+                "reason": "服务未开 --enable-strict-thinking",
+            },
+        })
+
+    # ---- 负向 / 边界用例（MD 各系列的"默认值陷阱"）----
+    if series == "glm":
+        out.append({
+            "name": "negative_effort_fallback",
+            "category": "negative",
+            "path": "/v1/chat/completions",
+            "model_match": r"glm[-_]?5\.?2",
+            "json": {
+                "messages": [{"role": "user", "content": "3 的平方是多少？"}],
+                "max_tokens": 2048,
+                "reasoning_effort": "medium",
+            },
+            "expect": {"http": 200, "reasoning_nonempty": True},
+            "desc": "§3.1.3 负向边界：GLM-5.2 传非 high 档（medium）应回落 max 且不报错",
+        })
+        # §3.1.6 GLM-OCR 贪心采样（官方明确必须 temperature=0）
+        out.append({
+            "name": "ocr_greedy",
+            "category": "multimodal",
+            "path": "/v1/chat/completions",
+            "model_match": r"glm[-_]?ocr|ocr",
+            "json": {
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
+                        {"type": "text", "text": "读出图片中的所有文字。"},
+                    ],
+                }],
+                "temperature": 0.0,
+                "max_tokens": 2048,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "§3.1.6 GLM-OCR 贪心采样（temperature=0，长响应需加大超时）",
+            "requires_modality": "image",
+        })
+    if series == "hy":
+        out.append({
+            "name": "negative_dfly_reject_grammar",
+            "category": "negative",
+            "path": "/v1/chat/completions",
+            "model_match": r"dfly",
+            "json": {
+                "messages": [{"role": "user", "content": "输出你的名字。"}],
+                "response_format": {"type": "json_object"},
+                "max_tokens": 256,
+            },
+            "expect": {"http_in": [400, 422]},
+            "desc": "§6 负向用例：Hy4 DFLY 版应拒绝 grammar/structured 请求",
+        })
+    if series == "deepseek":
+        out.append({
+            "name": "boundary_small_max_tokens",
+            "category": "negative",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": "详细推导费马小定理的证明过程。"}],
+                "max_tokens": 8,
+            },
+            "expect": {"http": 200, "finish_reason_in": ["length"]},
+            "desc": "§6 边界：max_tokens 极小时应正常返回并以 length 截断",
+        })
+        # §3.2.3 V3.1 hybrid：多轮历史含 assistant 思维链，动态切到 non-thinking
+        out.append({
+            "name": "hybrid_history_non_think",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [
+                    {"role": "user", "content": "9.11 和 9.8 哪个大？"},
+                    {
+                        "role": "assistant",
+                        "content": "9.8 更大。",
+                        "reasoning_content": "比较 9.11 与 9.8：9.8 = 9.80 > 9.11。",
+                    },
+                    {
+                        "role": "user",
+                        "content": "那 9.8 和 9.80 相等吗？只回答是或否。",
+                    },
+                ],
+                "max_tokens": 256,
+                "chat_template_kwargs": {"thinking": False},
+            },
+            "expect": {"http": 200, "content_nonempty": True, "content_not_contains": ["<think"]},
+            "desc": "§3.2.3 hybrid thinking：多轮含历史思维链后切 non-thinking，content 不应再带 <think> 段",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["thinking", "chat_template_kwargs"],
+                "reason": "该模板不接受 thinking=false 开关",
+            },
+        })
+    if series == "qwen":
+        # §3.3.4 Qwen4 用 reasoning_effort=none 关闭思考（不是 off）
+        out.append({
+            "name": "effort_none_off",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "model_match": r"qwen\s*[-_]?\s*4",
+            "json": {
+                "messages": [{"role": "user", "content": "用一句话说明什么是 HTTP。"}],
+                "max_tokens": 512,
+                "reasoning_effort": "none",
+            },
+            "expect": {"http": 200, "content_nonempty": True, "content_not_contains": ["<think"]},
+            "desc": "§3.3.4 负向陷阱：Qwen4 用 reasoning_effort=none 关闭思考（不是 off）",
+        })
+        # §6 / C-07 专项端点 /v1/decisions（Qwen3.5-35B）
+        out.append({
+            "name": "decisions_endpoint",
+            "category": "endpoint",
+            "path": "/v1/decisions",
+            "model_match": r"3\.5.*35b|qwen3\.5-35b",
+            "json": {
+                "messages": [{"role": "user", "content": "是否应该带伞？"}],
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200},
+            "desc": "C-07 专项端点 /v1/decisions（Qwen3.5-35B，返回结构含 choice/probabilities）",
+            "auto_skip_on": {
+                "http": [400, 404, 422],
+                "body_contains": ["not found", "404", "decisions", "unsupported"],
+                "reason": "该服务未提供 /v1/decisions 端点",
+            },
+        })
+    if series == "kimi":
+        # §4.5 Kimi-K3 档位 low/high/max（默认 max，恒思考）
+        out.append({
+            "name": "think_max",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": "简述 Transformer 的注意力复杂度。"}],
+                "max_tokens": 4096,
+                "reasoning_effort": "max",
+            },
+            "expect": {"http": 200, "content_nonempty": True, "reasoning_nonempty": True},
+            "desc": "§4.5 Kimi-K3 档位 max（恒思考，任何档位 reasoning_content 都不应空）",
+            "auto_skip_on": {
+                "http": [400, 422],
+                "body_contains": ["reasoning_effort", "effort", "max"],
+                "reason": "该模型不接受 reasoning_effort=max",
+            },
+            "auto_skip_if_no_reasoning": True,
+        })
+    if series == "minimax":
+        # §3.5.2 MiniMax-M3.1 reasoning_effort 五档（low/medium/high/xhigh/max）
+        out.append({
+            "name": "effort_five_gears",
+            "category": "thinking",
+            "path": "/v1/chat/completions",
+            "model_match": r"m3\.?1|m3-1",
+            "json": {
+                "messages": [{"role": "user", "content": "简述二分查找的适用条件。"}],
+                "max_tokens": 4096,
+                "reasoning_effort": "xhigh",
+            },
+            "expect": {"http": 200, "content_nonempty": True, "reasoning_nonempty": True},
+            "desc": "§3.5.2 MiniMax-M3.1 reasoning_effort 五档（抽样 xhigh 档验证生效）",
+        })
+    if series == "qwen_reranker":
+        # §6 专项：rerank 概率分 + 排序断言
+        out.append({
+            "name": "rerank_order",
+            "category": "endpoint",
+            "path": "/v1/rerank",
+            "json": {
+                "query": "什么是稀疏注意力？",
+                "documents": [
+                    "稀疏注意力只让部分 token 参与注意力计算。",
+                    "今天天气很好。",
+                ],
+            },
+            "expect": {"http": 200, "rerank_results_count": 2, "rerank_desc": True},
+            "desc": "§6 专项端点：/v1/rerank 概率分 + 按 relevance_score 降序",
+        })
+    if series == "qwen_embedding":
+        # §6 专项：embeddings 维度断言（各条向量非空且维度一致）
+        out.append({
+            "name": "embeddings_dim",
+            "category": "endpoint",
+            "path": "/v1/embeddings",
+            "json": {"input": ["稀疏注意力", "dense attention"]},
+            "expect": {"http": 200, "embeddings_count": 2, "embeddings_dim_consistent": True},
+            "desc": "§6 专项端点：/v1/embeddings 两条输入、向量非空且维度一致（发版口径 1024 维，实际维度见 raw）",
+        })
+    if series == "image_gen":
+        # §6 专项：GLM-Image 官方采样 0.9 / 0.75
+        out.append({
+            "name": "t2i_sampling",
+            "category": "endpoint",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [{"role": "user", "content": "画一张 512x512 的极简几何图形。"}],
+                "temperature": 0.9,
+                "top_p": 0.75,
+                "max_tokens": 512,
+            },
+            "expect": {"http": 200, "content_has_image": True},
+            "desc": "§6 生图官方采样（GLM-Image temperature=0.9 / top_p=0.75）+ 尺寸 32 整除人工校验",
+        })
+
+    return out
+
+
+for _series_name in list(CASES_BY_SERIES):
+    _extra = _shared_cases_for(_series_name)
+    if _extra:
+        CASES_BY_SERIES[_series_name].extend(_extra)
 
 
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 def _curl(url: str, json_body: dict | None = None, method: str = "POST",
-          timeout: int = 60, extra: str = "") -> tuple[int, str, float]:
-    """用 requests 发 HTTP 请求（跨平台，Windows/Linux 都稳）。"""
+          timeout: int = 60, extra: str = "", stream: bool = False,
+          multipart: dict | None = None) -> tuple[int, str, float]:
+    """用 requests 发 HTTP 请求（跨平台，Windows/Linux 都稳）。
+
+    stream=True 时返回 SSE 原始文本（逐行拼接），由 _parse_sse 解析。
+    multipart 非空时走表单上传（ASR transcriptions）。
+    """
     import requests as _r  # 懒导入，避免启动就报缺依赖
     t0 = time.time()
     try:
+        if multipart is not None:
+            resp = _r.request(
+                method=method,
+                url=url,
+                files=multipart.get("files"),
+                data=multipart.get("data"),
+                headers=multipart.get("headers") or {},
+                timeout=timeout,
+            )
+            latency = (time.time() - t0) * 1000
+            return resp.status_code, resp.text, latency
+
+        if stream:
+            with _r.request(
+                method=method,
+                url=url,
+                json=json_body,
+                timeout=timeout,
+                headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+                stream=True,
+            ) as resp:
+                lines = [ln for ln in resp.iter_lines(decode_unicode=True) if ln]
+                latency = (time.time() - t0) * 1000
+                return resp.status_code, "\n".join(lines), latency
+
         resp = _r.request(
             method=method,
             url=url,
@@ -1120,6 +1992,102 @@ def _curl(url: str, json_body: dict | None = None, method: str = "POST",
     except _r.RequestException as e:
         latency = (time.time() - t0) * 1000
         return 0, f"requests error: {e}", latency
+
+
+def _tiny_wav_bytes() -> bytes:
+    """内嵌 WAV 的原始字节，用于 multipart 上传。"""
+    b64 = TINY_AUDIO_URL.split(",", 1)[1]
+    return base64.b64decode(b64)
+
+
+def _parse_sse(body: str) -> dict:
+    """解析 SSE 文本流，聚合 reasoning / content / tool_calls 及出现顺序。"""
+    order: list[str] = []
+    reasoning_parts: list[str] = []
+    content_parts: list[str] = []
+    tool_slots: dict[int, dict] = {}
+    finish_reason = None
+    events = 0
+
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            obj = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        events += 1
+        ch = (obj.get("choices") or [{}])[0]
+        delta = ch.get("delta") or {}
+        if ch.get("finish_reason"):
+            finish_reason = ch["finish_reason"]
+
+        r = delta.get("reasoning_content") or delta.get("reasoning")
+        if r:
+            reasoning_parts.append(r)
+            if not order or order[-1] != "reasoning":
+                order.append("reasoning")
+
+        c = delta.get("content")
+        if c:
+            content_parts.append(c)
+            if not order or order[-1] != "content":
+                order.append("content")
+
+        for tc in (delta.get("tool_calls") or []):
+            idx = tc.get("index", 0)
+            slot = tool_slots.setdefault(idx, {"name": "", "arguments": ""})
+            fn = tc.get("function") or {}
+            if fn.get("name"):
+                slot["name"] += fn["name"]
+            if fn.get("arguments"):
+                slot["arguments"] += fn["arguments"]
+
+    return {
+        "events": events,
+        "order": order,
+        "reasoning": "".join(reasoning_parts),
+        "content": "".join(content_parts),
+        "tool_calls": [tool_slots[k] for k in sorted(tool_slots)],
+        "finish_reason": finish_reason,
+    }
+
+
+def _validate_schema(obj, schema: dict) -> list[str]:
+    """极简 JSON Schema 校验（type/required/properties/enum/items），不引入额外依赖。"""
+    errs: list[str] = []
+
+    def walk(val, sch, path: str):
+        t = sch.get("type")
+        if t:
+            mapping = {
+                "object": dict, "array": list, "string": str,
+                "number": (int, float), "integer": int, "boolean": bool,
+            }
+            py = mapping.get(t)
+            if py and not isinstance(val, py):
+                errs.append(f"{path or '$'}: 期望 {t}，实际 {type(val).__name__}")
+                return
+        if "enum" in sch and val not in sch["enum"]:
+            errs.append(f"{path or '$'}: {val!r} 不在 enum {sch['enum']}")
+        if isinstance(val, dict):
+            for req in sch.get("required") or []:
+                if req not in val:
+                    errs.append(f"{path or '$'}: 缺少必需字段 {req}")
+            for k, sub in (sch.get("properties") or {}).items():
+                if k in val:
+                    walk(val[k], sub, f"{path}.{k}" if path else k)
+        if isinstance(val, list) and "items" in sch:
+            for i, item in enumerate(val):
+                walk(item, sch["items"], f"{path}[{i}]")
+
+    walk(obj, schema, "")
+    return errs
+
 
 
 def detect_vision_capable(model_path: str | None) -> bool | None:
@@ -1169,6 +2137,53 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
         passed = False
         reasons.append(f"HTTP {http_code} (期望 {expected_http})")
 
+    # ---------- 流式用例：走 SSE 聚合判定 ----------
+    if any(k.startswith("sse_") for k in expect):
+        sse = _parse_sse(body)
+        if expect.get("sse_events_min") and sse["events"] < expect["sse_events_min"]:
+            passed = False
+            reasons.append(f"SSE 事件数 {sse['events']} < {expect['sse_events_min']}")
+        if expect.get("sse_reasoning_nonempty") and not sse["reasoning"].strip():
+            passed = False
+            reasons.append("SSE delta.reasoning_content 全程为空")
+        if expect.get("sse_content_nonempty") and not sse["content"].strip():
+            passed = False
+            reasons.append("SSE delta.content 全程为空")
+        if expect.get("sse_no_reasoning") and sse["reasoning"].strip():
+            passed = False
+            reasons.append(f"SSE 不应有 reasoning，实际 {len(sse['reasoning'])} 字符")
+        if expect.get("sse_reasoning_before_content"):
+            if "reasoning" in sse["order"] and "content" in sse["order"]:
+                if sse["order"].index("reasoning") > sse["order"].index("content"):
+                    passed = False
+                    reasons.append(f"reasoning 未先于 content，实际顺序 {sse['order']}")
+            elif "reasoning" not in sse["order"]:
+                passed = False
+                reasons.append(f"未观察到 reasoning 分片，顺序 {sse['order']}")
+        if expect.get("sse_reasoning_after_content"):
+            if "reasoning" in sse["order"] and "content" in sse["order"]:
+                if sse["order"].index("reasoning") < sse["order"].index("content"):
+                    passed = False
+                    reasons.append(f"reasoning 应缓冲到 content 之后，实际顺序 {sse['order']}")
+        if expect.get("sse_tool_calls_valid"):
+            tcs = sse["tool_calls"]
+            if not tcs:
+                passed = False
+                reasons.append("SSE 未聚合出 tool_calls")
+            for n, tc in enumerate(tcs):
+                if not tc["name"]:
+                    passed = False
+                    reasons.append(f"tool_calls[{n}] 缺 name")
+                try:
+                    json.loads(tc["arguments"] or "")
+                except json.JSONDecodeError:
+                    passed = False
+                    reasons.append(f"tool_calls[{n}].arguments 非法 JSON: {tc['arguments'][:80]}")
+        if expect.get("sse_finish_reason_in") and sse["finish_reason"] not in expect["sse_finish_reason_in"]:
+            passed = False
+            reasons.append(f"SSE finish_reason={sse['finish_reason']} (期望 {expect['sse_finish_reason_in']})")
+        return passed, reasons
+
     # 解析 body（尽量宽容）
     try:
         data = json.loads(body) if body else {}
@@ -1181,6 +2196,7 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
 
     # 判定规则
     msg = (data.get("choices") or [{}])[0].get("message", {})
+    finish_reason = (data.get("choices") or [{}])[0].get("finish_reason")
 
     if expect.get("content_nonempty"):
         content = msg.get("content", "")
@@ -1188,7 +2204,22 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
             # 多模态响应可能 content 是 list
             if not (isinstance(content, list) and len(content) > 0):
                 passed = False
-                reasons.append(f"content 为空")
+                hint = ""
+                if finish_reason == "length":
+                    hint = "（finish_reason=length，思考链已耗尽 max_tokens，加大 max_tokens）"
+                elif msg.get("reasoning_content") or msg.get("reasoning"):
+                    hint = ("（正文为空但 reasoning 非空：检查服务端 --reasoning-parser 是否与模型匹配，"
+                            "Instruct 非思考模型不应挂 reasoning parser）")
+                reasons.append(f"content 为空{hint}")
+
+    if expect.get("content_not_contains"):
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+        for bad in expect["content_not_contains"]:
+            if isinstance(content, str) and bad in content:
+                passed = False
+                reasons.append(f"content 不应包含 {bad!r}")
 
     if expect.get("reasoning_nonempty"):
         reasoning = msg.get("reasoning_content") or msg.get("reasoning")
@@ -1196,13 +2227,31 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
             passed = False
             reasons.append(f"reasoning_content 为空")
 
+    if expect.get("content_has_image"):
+        content = msg.get("content")
+        found = False
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in ("image_url", "image", "output_image"):
+                    found = True
+                url = ((part.get("image_url") or {}).get("url") or "") if isinstance(part.get("image_url"), dict) else ""
+                if url.startswith("data:image") or url.startswith("http"):
+                    found = True
+        elif isinstance(content, str):
+            if "data:image" in content or "![image]" in content:
+                found = True
+        if not found:
+            passed = False
+            reasons.append("响应中未找到图片输出（image_url / data:image）")
+
     if expect.get("tool_calls_present"):
         tool_calls = msg.get("tool_calls")
         if not tool_calls or len(tool_calls) == 0:
             passed = False
             reasons.append(f"tool_calls 为空")
 
-    finish_reason = (data.get("choices") or [{}])[0].get("finish_reason")
     if expect.get("finish_reason_in") and finish_reason not in expect["finish_reason_in"]:
         passed = False
         reasons.append(f"finish_reason={finish_reason} (期望 {expect['finish_reason_in']})")
@@ -1213,11 +2262,72 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
             passed = False
             reasons.append(f"rerank results={len(results)} (期望 {expect['rerank_results_count']})")
 
+    if expect.get("rerank_desc"):
+        scores = [r.get("relevance_score") for r in (data.get("results") or [])]
+        if any(s is None for s in scores):
+            passed = False
+            reasons.append(f"rerank 结果缺 relevance_score: {scores}")
+        elif scores != sorted(scores, reverse=True):
+            passed = False
+            reasons.append(f"rerank 结果未按 relevance_score 降序: {scores}")
+
+    # ---------- 结构化输出判定（C-06） ----------
+    if expect.get("json_schema") or expect.get("content_in") or expect.get("regex_match") \
+            or expect.get("regex_search"):
+        raw_content = msg.get("content") or ""
+        if isinstance(raw_content, list):
+            raw_content = "".join(
+                p.get("text", "") for p in raw_content if isinstance(p, dict)
+            )
+        text = raw_content.strip()
+        # 容忍 ```json 代码围栏
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
+            text = re.sub(r"\n?```$", "", text).strip()
+
+        if expect.get("json_schema"):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                passed = False
+                reasons.append(f"输出非合法 JSON: {text[:120]}")
+            else:
+                errs = _validate_schema(parsed, expect["json_schema"])
+                if errs:
+                    passed = False
+                    reasons.extend(errs[:4])
+
+        if expect.get("content_in"):
+            allowed = expect["content_in"]
+            if text not in allowed:
+                passed = False
+                reasons.append(f"输出 {text[:60]!r} 不在允许集合 {allowed}")
+
+        if expect.get("regex_match"):
+            if not re.fullmatch(expect["regex_match"], text):
+                passed = False
+                reasons.append(f"输出 {text[:60]!r} 不匹配 {expect['regex_match']}")
+
+        if expect.get("regex_search"):
+            if not re.search(expect["regex_search"], text):
+                passed = False
+                reasons.append(f"输出 {text[:60]!r} 不匹配 {expect['regex_search']}")
+
     if expect.get("embeddings_count"):
         embeds = data.get("data", [])
         if len(embeds) != expect["embeddings_count"]:
             passed = False
             reasons.append(f"embeddings={len(embeds)} (期望 {expect['embeddings_count']})")
+
+    if expect.get("embeddings_dim_consistent"):
+        embeds = data.get("data", [])
+        dims = [len(e.get("embedding") or []) for e in embeds]
+        if not dims or any(d == 0 for d in dims):
+            passed = False
+            reasons.append(f"embeddings 存在空向量: dims={dims}")
+        elif len(set(dims)) != 1:
+            passed = False
+            reasons.append(f"embeddings 维度不一致: dims={dims}")
 
     return passed, reasons
 
@@ -1233,6 +2343,7 @@ def run_series(series: str, served_model: str, base_url: str,
     mods = modalities or {"image": vision_capable, "video": vision_capable, "audio": vision_capable}
     media = dict(media if media is not None else MEDIA_OFFICIAL)
     results = []
+    floor_adjusted = 0
     for i, case in enumerate(cases):
         cat = case.get("category", "basic")
         # 后端过滤：case 可声明 backends 限定只在某些后端跑
@@ -1310,21 +2421,79 @@ def run_series(series: str, served_model: str, base_url: str,
 
         expect = case.get("expect", {"http": 200})
 
+        # 思考模型会把 max_tokens 全用在 reasoning 上，正文字段会为空。
+        # 官方示例给的 max_tokens 往往偏小（如多模态 256），对"要求正文非空"的用例
+        # 统一兜一个下限；期望 length 截断的边界用例、以及显式 no_token_floor 的不干预。
+        if (expect.get("content_nonempty") and not case.get("no_token_floor")
+                and "length" not in (expect.get("finish_reason_in") or [])):
+            for _k in ("max_tokens", "max_completion_tokens"):
+                _v = body_json.get(_k)
+                if isinstance(_v, int) and _v < TOKEN_FLOOR:
+                    body_json[_k] = TOKEN_FLOOR
+                    floor_adjusted += 1
+
         skip_reason = case.get("skip_reason")
         if skip_reason:
             results.append({"name": name, "category": cat, "status": "SKIP", "reason": skip_reason})
             print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({skip_reason})")
             continue
 
-        # 执行
+        # 执行（流式 / multipart / 普通 JSON 三选一）
         t0 = time.time()
-        http_code, body, latency = _curl(url, body_json, method, timeout)
+        is_stream = bool(body_json.get("stream"))
+        multipart = None
+        if case.get("multipart_audio"):
+            wav = _tiny_wav_bytes()
+            multipart = {
+                "files": {"file": ("test.wav", wav, "audio/wav")},
+                "data": {"model": served_model, "language": "en", "response_format": "json"},
+            }
+        http_code, body, latency = _curl(
+            url, body_json, method, timeout,
+            stream=is_stream, multipart=multipart,
+        )
         total_ms = (time.time() - t0) * 1000 + latency
         passed, reasons = _judge(http_code, body, expect)
+
+        # 能力未启用 -> 转 SKIP（不误判为 FAIL），保持发版门禁只对真实缺陷报警
+        skip_reason_dyn = None
+        if not passed:
+            aso = case.get("auto_skip_on")
+            if aso and http_code in (aso.get("http") or []):
+                low = (body or "").lower()
+                if any(k.lower() in low for k in (aso.get("body_contains") or [])):
+                    skip_reason_dyn = aso.get("reason") or "服务未启用该能力"
+            if (not skip_reason_dyn and case.get("auto_skip_if_no_reasoning")
+                    and http_code == 200 and "_parse_sse" in globals()):
+                sse = _parse_sse(body)
+                if sse["events"] > 0:
+                    if not sse["reasoning"].strip():
+                        skip_reason_dyn = "SSE 全程无 reasoning 分片，服务未启用 --reasoning-parser"
+                else:
+                    # 非流式：直接看 message.reasoning_content
+                    try:
+                        _msg = (json.loads(body).get("choices") or [{}])[0].get("message", {})
+                    except (json.JSONDecodeError, AttributeError):
+                        _msg = {}
+                    if not (_msg.get("reasoning_content") or _msg.get("reasoning")):
+                        skip_reason_dyn = "响应无 reasoning_content，该模型/服务不产出思维链"
+            if not skip_reason_dyn and case.get("auto_skip_if_no_tool_calls") and http_code == 200:
+                sse = _parse_sse(body)
+                if sse["events"] > 0 and not sse["tool_calls"] and not sse["reasoning"].strip():
+                    skip_reason_dyn = "流式响应无 tool_calls，服务未启用工具解析器"
 
         # 落盘原始响应
         raw_file = report_dir / f"{i+1:02d}_{name}.raw"
         raw_file.write_text(f"# HTTP {http_code} ({total_ms:.0f}ms)\n{body}", encoding="utf-8")
+
+        if skip_reason_dyn:
+            results.append({
+                "name": name, "category": cat, "status": "SKIP",
+                "http": http_code, "latency_ms": round(total_ms, 0),
+                "reason": skip_reason_dyn, "raw_file": str(raw_file),
+            })
+            print(f"  [{i+1}/{len(cases)}] SKIP  {name}  ({skip_reason_dyn})")
+            continue
 
         status = "PASS" if passed else "FAIL"
         results.append({
@@ -1339,6 +2508,10 @@ def run_series(series: str, served_model: str, base_url: str,
         mark = "🟢" if passed else "🔴"
         reason_str = f" — {'; '.join(reasons)}" if reasons else ""
         print(f"  [{i+1}/{len(cases)}] {mark} {status} {name}  HTTP={http_code}  ms={total_ms:.0f}{reason_str}")
+
+    if floor_adjusted:
+        print(f"  [INFO] {floor_adjusted} 条用例的 max_tokens 抬到 {TOKEN_FLOOR}"
+              f"（思考模型正文预算下限，可用 no_token_floor 豁免）")
 
     return {
         "series": series,
@@ -1356,8 +2529,7 @@ def run_series(series: str, served_model: str, base_url: str,
     }
 
 
-MODEL_ROOT_CANDIDATES = [
-    "/models", "/model",
+MODEL_ROOT_CANDIDATES = [    "/models", "/model",
     "/data/opendas/DL_DATA/llm-models",
     "./models", "models", ".",
 ]

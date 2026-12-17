@@ -96,23 +96,27 @@ bash run_official_cases.sh --model ... --url ... --vision no    # 强制跳过
 
 ## 支持的系列
 
-| 系列名 | 识别关键字 | 核心用例数 | 特征 |
-|--------|-----------|-----------|------|
-| `glm` | `zai-org/`, `glm-5.3/5.2/5.1/5`, `glm-4.7` | 5 | reasoning_effort 三档 (max/high/low) + Multimodal image |
-| `deepseek` | `deepseek-v4/v3/r1`, `dpsk-` | 6 | reasoning_effort **数值化** (1-100) + thinking 默认 ON + DSML tool call |
-| `qwen` | `qwen3.5/3.6/3.8/3/2.5`, `qwen4-35b` | 6 | `enable_thinking` bool + 两套采样 (thinking vs instruct) |
-| `qwen_vl` | `qwen3-vl`, `qwen2.5-vl` | 4 | Multimodal `image_url` + enable_thinking |
-| `qwen_asr` | `qwen3-asr` | 3 | `audio_url` + Transcriptions API |
-| `qwen_reranker` | `reranker`, `bge-reranker` | 2 | `/v1/rerank` |
-| `qwen_embedding` | `embedding` | 2 | `/v1/embeddings` |
-| `kimi` | `kimi-k2/k3`, `moonshotai/kimi` | 4 | reasoning_effort low/high/max (恒思考) |
-| `minimax` | `minimax-m3/m2.5/m2.7/m3.1` | 4 | thinking_mode 三档 (enabled/disabled/adaptive) |
-| `mimo` | `mimo-v2`, `xiaomi-mimo` | 4 | enable_thinking bool |
-| `hy` | `hunyuan`, `tencent-hy` | 4 | reasoning_effort high/no_think |
-| `gemma` | `gemma-4`, `google/gemma` | 3 | enable_thinking bool |
-| `step` | `step-5`, `stepfun` | 4 | reasoning_effort low/medium/high |
-| `ling` | `ling-1t`, `inclusionai/ling` | 3 | enable_thinking bool |
-| `generic` | 所有无法匹配的 | 3 | 基础 chat + models 端点 |
+| 系列名 | 识别关键字 | 用例数 | 特征 |
+|--------|-----------|-------|------|
+| `glm` | `zai-org/`, `glm-5.3/5.2/5.1/5`, `glm-4.7`, `glm-ocr` | 25 | reasoning_effort 三档 + image/video + OCR 贪心 |
+| `deepseek` | `deepseek-v4/v3/r1`, `dpsk-` | 25 | reasoning_effort **数值化** (1-100) + thinking 默认 ON + DSML tool call |
+| `qwen` | `qwen3.5/3.6/3.8/3/2.5`, `qwen4-35b` | 29 | `enable_thinking` bool + 两套采样 + SGLang 顶层 effort/top_k |
+| `qwen_coder` | `qwen3-coder` | 19 | `qwen3_coder` 工具解析器 + 代码生成 |
+| `qwen_vl` | `qwen3-vl`, `qwen2.5-vl` | 22 | Multimodal image/video/audio |
+| `qwen_asr` | `qwen3-asr` | 5 | `audio_url` + Transcriptions API（multipart） |
+| `qwen_reranker` | `reranker`, `bge-reranker` | 4 | `/v1/rerank` + 概率分降序断言 |
+| `qwen_embedding` | `embedding` | 4 | `/v1/embeddings` + 维度一致性断言 |
+| `kimi` | `kimi-k2/k3`, `moonshotai/kimi` | 22 | reasoning_effort low/high/max (恒思考) + 读图 |
+| `minimax` | `minimax-m3/m2.5/m2.7/m3.1` | 23 | thinking_mode 三档 + M3.1 五档 effort + 图文交错 |
+| `mimo` | `mimo-v2`, `xiaomi-mimo` | 24 | enable_thinking bool + 原生全模态（图/视频/音频） |
+| `hy` | `hunyuan`, `tencent-hy` | 25 | reasoning_effort high/no_think + 图 + 视频(fps=2) |
+| `gemma` | `gemma-4`, `google/gemma` | 19 | enable_thinking bool |
+| `step` | `step-5`, `stepfun` | 21 | reasoning_effort low/medium/high + image_url |
+| `ling` | `ling-1t`, `inclusionai/ling` | 19 | enable_thinking bool |
+| `image_gen` | `glm-image`, `h3-image`, `flux`, `wan-2` | 4 | chat 生图 t2i/i2i + 官方采样 0.9/0.75 |
+| `generic` | 所有无法匹配的 | 9 | 基础 chat + models 端点 + 通用结构化 |
+
+合计 **299 条**（`python3 -c "import run_cases; print(sum(len(v) for v in run_cases.CASES_BY_SERIES.values()))"`）。
 
 `identify_model.py` 可单独测试：
 
@@ -122,6 +126,47 @@ python3 identify_model.py --json deepseek-ai/DeepSeek-V4.1-Flash-1017
 python3 identify_model.py --json zai-org/GLM-5.3-Flash
 python3 identify_model.py --json /model/mystery-model-999
 ```
+
+---
+
+## MD 文档覆盖对照表
+
+以 `发版官方用例统一整理_vLLM与SGLang.md` 为唯一来源，逐节对应：
+
+| MD 章节 | 内容 | 对应用例 | 覆盖 |
+|---|---|---|---|
+| §2 C-01 | Reasoning 档位 / thinking_ 开关 / 字段分离 | `think_on` `think_off` `think_low` `think_high` `think_max` `no_think` `skip_think_high` `think_disabled` `think_enabled` `think_adaptive_default` `effort_none_off` `effort_five_gears` | ✅ |
+| §2 C-02 | 基础对话 / 多轮 / `GET /v1/models` | `basic_chat*` `multi_turn` `models_endpoint` | ✅ |
+| §2 C-03 | 官方推荐采样 | `sampling_official` `sampling_two_modes` `t2i_sampling` | ✅ |
+| §2 C-04 | Multimodal 输入 | `multimodal_image` `multimodal_video` `multimodal_audio` `ocr_greedy` | ✅ |
+| §2 C-05 | Tool calling | `tool_calling` `tool_result_roundtrip` `stream_tool_calls` | ✅ |
+| §2 C-06 | Structured output 四种约束 | `structured_json_schema` `structured_choice` `structured_ebnf` `structured_regex` `structured_structural_tag` | ✅ |
+| §2 C-07 | 专项端点 | `rerank_basic` `rerank_order` `embeddings_basic` `embeddings_dim` `chat_audio_url` `transcriptions_api` `t2i_chat` `i2i_chat` `decisions_endpoint` | ✅ |
+| §3.1~§3.10 | vLLM 各系列 Recipes | 见上表各系列用例 | ✅ |
+| §3.1.6 | GLM-OCR 贪心（temperature=0） | `ocr_greedy`（`model_match: glm-ocr`） | ✅ |
+| §3.2.3 | V3.1 hybrid 多轮切 non-thinking | `hybrid_history_non_think` | ✅ |
+| §3.3.6 | Qwen3-Coder | 独立系列 `qwen_coder` | ✅ |
+| §4.1~§4.12 | SGLang Cookbook 各系列 | 系列用例 + `backends: ["sglang"]` 专有项 | ✅ |
+| §4.5 | Kimi-K3 low/high/max 三档 | `think_low` `think_high` `think_max` | ✅ |
+| §4.8 | Hy3 `max` 档被拒绝 | `sglang_reject_effort_max` | ✅ |
+| §5.1① | 非流式 `separate_reasoning=true` | `separate_reasoning` | ✅ |
+| §5.1② | 流式 SSE 分轨 | `stream_reasoning_split` | ✅ |
+| §5.1③ | `stream_reasoning=false` | `stream_stream_reasoning_off` | ✅ |
+| §5.1④ | 关闭分离（反向） | `separate_reasoning_off` | ✅ |
+| §5.2 | Tool parser 标准四步 | `tool_calling`(1) `stream_tool_calls`(2) `tool_result_roundtrip`(3+4) | ✅ |
+| §5.3① | JSON Schema | `structured_json_schema` | ✅ |
+| §5.3② | EBNF | `structured_ebnf` | ✅ |
+| §5.3③ | Regex | `structured_regex` | ✅ |
+| §5.3④ | Structural Tag | `structured_structural_tag` | ✅ |
+| §5.4① | 软提示 `chat_template_kwargs.thinking_budget` | `thinking_budget_soft` | ✅ |
+| §5.4② | strict thinking `custom_params.thinking_budget` | `thinking_budget_strict` | ✅ |
+| §6 矩阵专项 | 默认值陷阱 / 边界 / 负向 | `negative_effort_fallback` `negative_dfly_reject_grammar` `boundary_small_max_tokens` `sglang_conflict_thinking_off_vs_effort` `boundary_small_max_tokens` | ✅ |
+| §7 | 执行顺序（冒烟 → 档位 → 采样 → 多模态 → 工具 → 结构化 → 专项） | `--only basic` / `--only all` 两阶段 | ✅ |
+
+**不纳入 HTTP 用例（部署态/离线口径，需夹具另测）**：§3.3.7③ 离线引擎 `LLM.chat`、
+§5.4③ custom logit processor、§5.4「temperature=0 两轮对比」预算生效校验、
+§5.5 投机解码接受率 / 量化 KV / LoRA / PD 分离 / HiCache / YaRN 长上下文、
+§3.3.2 Qwen3.6 超长上下文（需服务端 `--max-model-len` 支撑）、vLLM `bench serve` 性能冒烟。
 
 ---
 
@@ -135,9 +180,20 @@ python3 identify_model.py --json /model/mystery-model-999
 | `content_nonempty` | `message.content` 非空（多模态可能是 list） |
 | `reasoning_nonempty` | `message.reasoning_content` 非空（thinking 模型才设） |
 | `tool_calls_present` | `message.tool_calls` 存在（tool calling 用例） |
+| `content_in` | 输出必须命中允许集合（枚举约束） |
+| `content_not_contains` | 输出不得含指定子串（如 non-thinking 不得带 `<think`） |
+| `regex_match` / `regex_search` | 输出全匹配 / 包含匹配（Regex、EBNF 约束） |
+| `json_schema` | 输出解析后逐字段校验 schema |
 | `finish_reason_in` | finish_reason 必须在指定集合里 |
-| `rerank_results_count` | `/v1/rerank` 返回 results 数 |
-| `embeddings_count` | `/v1/embeddings` 返回向量数 |
+| `sse_reasoning_before_content` / `sse_no_reasoning` / `sse_tool_calls_valid` | 流式分轨与增量工具调用 |
+| `rerank_results_count` / `rerank_desc` | `/v1/rerank` 结果数与概率分降序 |
+| `embeddings_count` / `embeddings_dim_consistent` | `/v1/embeddings` 向量数与维度一致性 |
+| `http_in` | 负向用例：期望 4xx 拒绝 |
+
+思考模型的 `max_tokens` 下限：官方示例常给 256/512，思考链会把预算吃满导致 `content` 为空。
+对"要求正文非空"的用例，`max_tokens` 低于 `TOKEN_FLOOR`（3072）时自动抬到下限并打印
+`[INFO] N 条用例的 max_tokens 抬到 3072`；期望 `length` 截断的边界用例、或声明
+`no_token_floor: True` 的用例不干预。
 
 SKIP 条件：
 - 用例自己声明了 `skip_reason`（比如 tool calling 需额外 parser 参数）
@@ -151,7 +207,7 @@ SKIP 条件：
 ```bash
 cd official_cases
 python selftest.py
-# 期望输出: 15 系列全部 PASS，总计 FAIL = 0
+# 期望输出: 17 系列（vllm + sglang 两个后端）全部 PASS，总计 FAIL = 0
 ```
 
 `selftest.py` 会在同进程内起 mock 服务（`mock_vllm.py`），跑完全部系列的 smoke case，
@@ -216,6 +272,13 @@ bash run_official_cases.sh --model /model/Qwen3-VL-4B-Instruct --url ... --media
 | vLLM | 0.35.0 | Hy4-flash-FP8 | 4-7 | 18022 | `hy` | 4 PASS / 0 FAIL / 1 SKIP |
 | vLLM | 0.35.0 | Qwen3-VL-4B-Instruct | 0 | 18040 | `qwen_vl` | 5 PASS / 0 FAIL（含图片+视频） |
 | vLLM | 0.35.0 | Qwen2.5-Omni-7B | 1 | 18041 | `qwen` | 8 PASS / 0 FAIL / 1 SKIP（文本+图片+视频+音频） |
+| vLLM | 0.35.0 | Qwen3-4B | 0 | 18060 | `qwen` | 17 PASS / 0 FAIL / 12 SKIP（299 用例版全量） |
+| SGLang | 0.5.21 | Qwen3-4B | 1 | 18070 | `qwen` | 21 PASS / 0 FAIL / 8 SKIP（§5.1~§5.4 的 sglang 专有项全通过） |
+| vLLM | 0.35.0 | Qwen3-VL-4B-Instruct | 2 | 18080 | `qwen_vl` | 13 PASS / 0 FAIL / 9 SKIP（图片+视频 + 结构化/多轮） |
+
+已知坑（用例已内置提示）：Instruct 非思考模型如果服务端误加 `--reasoning-parser`，
+整段回答会被判成 reasoning、`content` 为 null，用例会报
+`content 为空（正文为空但 reasoning 非空：检查服务端 --reasoning-parser 是否与模型匹配）`。
 
 验证覆盖：系列自动识别、`enable_thinking` 开关、`reasoning_effort` 三档、
 SGLang 顶层 `reasoning_effort` + `top_k`/`presence_penalty` 扩展参数、

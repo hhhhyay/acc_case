@@ -4,6 +4,11 @@ from __future__ import annotations
 import sys, json, os, re
 
 SERIES_RULES: list[dict] = [
+    # ------- 生图模型（必须在 glm / minimax 之前，否则会被误判为对话模型）-------
+    {"series": "image_gen",
+     "patterns": [r"glm[-_]?image", r"h3[-_]?image", r"\bflux\b", r"\bwan[-_]?2", r"[-_]image\b"],
+     "confidence": "exact", "features": ["t2i", "i2i", "chat_image_output"]},
+
     # ------- 专用端点（reranker/embedding 必须在 qwen 基础系列之前）-------
     {"series": "qwen_reranker", "patterns": [r"\breranker\b", r"bge[-_]?reranker"], "confidence": "exact",
      "features": ["rerank_endpoint"]},
