@@ -312,6 +312,13 @@ bash run_official_cases.sh --model /model/Qwen3-VL-4B-Instruct --url ... --media
 | vLLM | 0.35.0 | Qwen3-Omni-30B-A3B-Instruct | 1-2 | 18101 | `vllm_omni` | 10 PASS / 0 FAIL / 1 SKIP（图/视频/音频/混合/多音频/流式） |
 | vLLM | 0.35.0 | Qwen3.8-27B | 4 | 18104 | `qwen` | 28 PASS / 1 FAIL / 4 SKIP（FAIL：模型输出 XML 风格工具调用，服务端挂 hermes 不匹配） |
 | vLLM | 0.35.0 | GLM-4.7-Flash | 7 | 18106 | `glm` | 8 PASS / 0 FAIL / 17 SKIP（无 --reasoning-parser、无 vision、parser 未开） |
+| vLLM | 0.35.0 | DeepSeek-V4.1-Flash | 0,3,5,6 (TP=4) | 18107 | `deepseek` | 13 PASS / 1 FAIL / 11 SKIP（FAIL：DSML 工具调用需 `--tool-call-parser deepseek_v41`） |
+
+未真机覆盖：`qwen_asr`（`/v1/audio/transcriptions`）、`qwen_reranker`、`qwen_embedding`、`omni_tts`
+——节点 `/data/opendas/DL_DATA/llm-models` 下没有 ASR / reranker / embedding 模型，
+TTS（Qwen3-TTS-12Hz-1.7B）架构仅 vLLM-Omni 镜像支持而该镜像版本错配。
+这三类目前由 `selftest.py` 的 mock 端到端校验（`transcriptions_api` / `rerank_order` / `embeddings_dim` / `speech_tts` 均 PASS），
+模型导入节点后可直接 `--base-url` 一条命令复验。
 
 多模型验证中暴露的三类"环境/配置"问题（用例已内置诊断，不算镜像缺陷）：
 
