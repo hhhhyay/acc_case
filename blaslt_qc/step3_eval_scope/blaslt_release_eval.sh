@@ -248,6 +248,7 @@ cl_max_tokens=""
 cl_reasoning_effort=""
 cl_top_p=""
 cl_temperature=""
+cl_gen_configs=""  # ← 新增：一次传所有数据集的完整 generation_config（最高优先级）
 
 # 1) 先把 --flag value 从 $@ 里剥离出来，剩余的就是位置参数
 positional=()
@@ -261,6 +262,7 @@ while [[ $# -gt 0 ]]; do
         --reasoning-effort)   cl_reasoning_effort="$2"; shift 2 ;;
         --top-p)              cl_top_p="$2";            shift 2 ;;
         --temperature)        cl_temperature="$2";      shift 2 ;;
+        --gen-configs)        cl_gen_configs="$2";      shift 2 ;;   # ← 新增
         --limit)              limit="$2";               shift 2 ;;
         --batch)              batch="$2";               shift 2 ;;
         --data-path)          base_data_path="$2";      shift 2 ;;
@@ -277,24 +279,38 @@ blaslt_release_eval.sh — EvalScope 发版验收客户端
   --port INT              服务端口
   --thinking BOOL         enable_thinking
   --datasets CSV          数据集列表
-  --max-tokens JSON       按数据集覆盖 max_tokens
-                            '{"humaneval":20480,"gpqa_diamond":20480}'
-  --reasoning-effort JSON 按数据集覆盖 reasoning_effort
-                            '{"humaneval":"low","gpqa_diamond":"low"}'
-  --top-p JSON            按数据集覆盖 top_p
-                            '{"gpqa_diamond":0.95}'
-  --temperature JSON      按数据集覆盖 temperature
-                            '{"gpqa_diamond":1.0}'
+
+  generation_config 覆盖（按优先级，高优先级覆盖低）：
+    最高优先级：
+      --gen-configs JSON    一次传所有数据集的完整 generation_config（EvalScope 截图结构）
+                              例: '{"humaneval":{"max_tokens":20480},
+                                    "gpqa_diamond":{"max_tokens":20480,"top_p":0.95,"temperature":1.0},
+                                    "math_vista":{"max_tokens":65536}}'
+    次优先级（--gen-configs 没传时才合并）：
+      --max-tokens JSON       按数据集覆盖 max_tokens
+                                '{"humaneval":20480,"gpqa_diamond":20480}'
+      --reasoning-effort JSON 按数据集覆盖 reasoning_effort
+                                '{"humaneval":"low","gpqa_diamond":"low"}'
+      --top-p JSON            按数据集覆盖 top_p
+                                '{"gpqa_diamond":0.95}'
+      --temperature JSON      按数据集覆盖 temperature
+                                '{"gpqa_diamond":1.0}'
+
+  其他：
   --limit NONE|INT|FLOAT  EvalScope --limit
   --batch INT             --eval-batch-size
   --data-path DIR         base_data_path
 
-示例：
+示例（推荐 --gen-configs，一次性传所有）：
   bash blaslt_release_eval.sh --model /model/qwen3.5/Qwen3.5-35B-A3B \
       --thinking true \
-      --max-tokens '{"humaneval":20480,"gpqa_diamond":20480,"math_vista":65536}' \
-      --top-p '{"gpqa_diamond":0.95}' \
-      --temperature '{"gpqa_diamond":1.0}'
+      --gen-configs '{
+        "humaneval":       {"max_tokens":20480,                     "reasoning_effort":"low"},
+        "gpqa_diamond":    {"max_tokens":20480,"top_p":0.95,"temperature":1.0,"reasoning_effort":"low"},
+        "real_world_qa":   {"max_tokens":65536,                     "reasoning_effort":"low"},
+        "math_vista":      {"max_tokens":65536,                     "reasoning_effort":"low"},
+        "wenet_speech":    {"max_tokens":65536}
+      }'
 HELP
             exit 0 ;;
         *)
@@ -311,13 +327,17 @@ done
 [[ -n "$cl_model_path" ]] && model_path="$cl_model_path"
 [[ -n "$cl_port" ]]       && port="$cl_port"
 
-# 4) 命令行 generation_config 覆盖（--max-tokens / --reasoning-effort / --top-p / --temperature）
-#    全部按数据集 JSON 片段形式传入，python3 统一合并进 dataset_generation_configs
-any_cl_cfg=""
-for v in "$cl_max_tokens" "$cl_reasoning_effort" "$cl_top_p" "$cl_temperature"; do
-    [[ -n "$v" ]] && any_cl_cfg="1"
-done
-if [[ -n "$any_cl_cfg" ]]; then
+# 4) generation_config 合并 —— 优先级: --gen-configs (最高) > 4 个分项参数 > 脚本默认值
+final_json=""
+
+if [[ -n "$cl_gen_configs" ]]; then
+    # ---- 最高优先级：--gen-configs 直接全量覆盖 ----
+    require_json "--gen-configs" "$cl_gen_configs"
+    final_json="$cl_gen_configs"
+    info "使用 --gen-configs 全量覆盖 dataset_generation_configs"
+elif [[ -n "$cl_max_tokens" || -n "$cl_reasoning_effort" || -n "$cl_top_p" || -n "$cl_temperature" ]]; then
+    # ---- 次优先级：4 个分项参数 ----
+    # 先读脚本顶部硬编码的默认值
     local_configs_json="$(grep -A100 '^declare -A dataset_generation_configs=' "$0" \
         | sed -n '/^(\s*$)/,/^)$/p' \
         | sed -e 's/^\s*\[\([^]]*\)\]=\(.*\)/\1|\2/' \
@@ -346,6 +366,11 @@ apply(sys.argv[4], "top_p")
 apply(sys.argv[5], "temperature")
 print(json.dumps(cur, ensure_ascii=False))
 ' "$local_configs_json" "${cl_max_tokens:-}" "${cl_reasoning_effort:-}" "${cl_top_p:-}" "${cl_temperature:-}")"
+    info "分项参数合并进默认值"
+fi
+
+# ---- 重建 dataset_generation_configs ----
+if [[ -n "$final_json" ]]; then
     require_json "merged generation_config" "$final_json"
     unset dataset_generation_configs
     declare -A dataset_generation_configs
@@ -354,7 +379,7 @@ import json, sys
 for k, v in sorted(json.loads(sys.argv[1]).items()):
     print(f"dataset_generation_configs[{k}]={json.dumps(v, ensure_ascii=False)}")
 ' "$final_json")"
-    info "dataset_generation_configs merged → $(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), ensure_ascii=False))' "$final_json")"
+    info "最终 dataset_generation_configs → $(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), ensure_ascii=False))' "$final_json")"
 fi
 
 # ------- 初始化 -------
