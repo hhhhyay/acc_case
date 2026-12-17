@@ -83,7 +83,21 @@ SKIP 条件：
 
 ---
 
+## 自检（不需要 GPU / 真实模型）
+
+仓库自带零依赖 mock 服务和自检脚本，可在任意机器上验证工具链本身是否正确：
+
+```bash
+cd official_cases
+python selftest.py
+# 期望输出: 15 系列全部 PASS，总计 FAIL = 0
+```
+
+`selftest.py` 会在同进程内起 mock 服务（`mock_vllm.py`），跑完全部系列的 smoke case，
+用于回归验证 `run_cases.py` 的 URL 拼接、判定逻辑、报告目录创建是否正常。
+
 ## 参数表
+
 
 | 参数 | 说明 | 默认 |
 |------|------|------|
