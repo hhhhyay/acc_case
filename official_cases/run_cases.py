@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 import argparse
+import base64
 import json
 import os
 import re
@@ -13,6 +14,38 @@ import time
 import subprocess
 import textwrap
 from pathlib import Path
+
+# 内嵌 64x64 纯色 PNG（base64），用于多模态用例，避免依赖外网图片 URL。
+# 节点通常无外网，用 data: URL 最稳。
+TINY_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsEtiTiMaywi"
+    "+hcEKLNXzWgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQELgt"
+    "9cOE8/JmApAAAAABJRU5ErkJggg=="
+)
+TINY_IMAGE_URL = "data:image/png;base64," + TINY_PNG_B64
+
+
+def _make_tiny_wav_data_url(seconds: float = 0.6, sr: int = 16000) -> str:
+    """运行时合成一段 440Hz 正弦 WAV，返回 data URL。
+
+    避免依赖外网音频文件（评测节点通常无外网）。
+    """
+    import math
+    import struct
+    n = int(sr * seconds)
+    frames = b"".join(
+        struct.pack("<h", int(2000 * math.sin(2 * math.pi * 440 * i / sr)))
+        for i in range(n)
+    )
+    header = (
+        b"RIFF" + struct.pack("<I", 36 + len(frames)) + b"WAVEfmt "
+        + struct.pack("<IHHIIHH", 16, 1, 1, sr, sr * 2, 2, 16)
+        + b"data" + struct.pack("<I", len(frames))
+    )
+    return "data:audio/wav;base64," + base64.b64encode(header + frames).decode()
+
+
+TINY_AUDIO_URL = _make_tiny_wav_data_url()
 
 # ---------------------------------------------------------------------------
 # 所有 smoke cases —— 每个系列 5-10 条，覆盖 MD 文档的特征测试点
@@ -69,7 +102,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                 "messages": [{
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}},
+                        {"type": "image_url", "image_url": {"url": TINY_IMAGE_URL}},
                         {"type": "text", "text": "Describe the image briefly."},
                     ],
                 }],
@@ -310,7 +343,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                 "messages": [{
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": "https://example.com/chart.png"}},
+                        {"type": "image_url", "image_url": {"url": TINY_IMAGE_URL}},
                         {"type": "text", "text": "Summarize this chart briefly."},
                     ],
                 }],
@@ -356,7 +389,7 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
                     "role": "user",
                     "content": [{
                         "type": "audio_url",
-                        "audio_url": {"url": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen3-ASR-Repo/asr_en.wav"},
+                        "audio_url": {"url": TINY_AUDIO_URL},
                     }],
                 }],
             },
