@@ -65,33 +65,23 @@ python3 step2_feature_slice.py --json step2_vl_asr.json  2>&1 | tee step2_vl_asr
 
 ### Step 3 — 端到端发版验收（EvalScope，必用）
 
-**谁跑**：镜像入库后，发版责任人启动 vLLM/SGLang 服务，用 EvalScope 对接发版表格里的标准评测集。
+**谁跑**：vLLM/SGLang 服务已在容器内启动好，发版责任人进容器用 EvalScope 对接发版表格里的标准评测集。
 
-**前置**：EvalScope 已安装
+**前置**：容器已进入，服务已起（`http://127.0.0.1:<port>`），EvalScope 已安装
 ```bash
 pip install evalscope -i https://pypi.mirrors.ustc.edu.cn/simple/ --trusted-host pypi.mirrors.ustc.edu.cn
 ```
 
-**改配置**（`step3_eval_scope/blaslt_release_eval.sh` 顶部）：
+**改配置**（`blaslt_qc/step3_eval_scope/blaslt_release_eval.sh` 顶部三个值）：
 ```bash
 model_path="/model/qwen3.5/Qwen3.5-35B-A3B"   # ← 改成你的模型
-ip=127.0.0.1
-port=8835
+port=8835                                      # ← 改成服务实际端口
 base_data_path="/das_dataset/eval_datas"
 ```
 
-**启服务**：
+**跑验收**（进容器后）：
 ```bash
-docker run --gpus all -p 8835:8835 \
-  harbor.sourcefind.cn:5443/hcu/admin/base/vllm:<your-tag> \
-  vllm serve "${model_path}" \
-    --tensor-parallel-size 2 --gpu-memory-utilization 0.85 \
-    --trust-remote-code --host 0.0.0.0 --port 8835
-```
-
-**跑验收**：
-```bash
-cd blaslt_qc/step3_eval_scope/
+cd /path/to/acc_case/blaslt_qc/step3_eval_scope/
 
 # 默认：humaneval / gpqa_diamond / real_world_qa / math_vista / wenet_speech
 bash blaslt_release_eval.sh

@@ -62,20 +62,20 @@ python3 step2_feature_slice.py --json step2_vl_asr.json
 | `blaslt_release_eval.sh` | 发版验收裁剪版，默认数据集锁定 humaneval / gpqa_diamond / real_world_qa / math_vista / wenet_speech |
 | `evalscope_more_client.sh` | 完整版模板（用户现有脚本），支持 thinking 开关、自定义数据集列表、max_tokens 自动钳制 |
 
-#### 前置
+#### 前置（进容器后）
 
 ```bash
 pip install evalscope -i https://pypi.mirrors.ustc.edu.cn/simple/ --trusted-host pypi.mirrors.ustc.edu.cn
 ```
 
-vLLM / SGLang 服务已启动在 `$ip:$port`。
+vLLM / SGLang 服务已在容器内启动好，端口 = 脚本顶部 `port`。
 
-#### 发版验收跑法
+#### 发版验收跑法（进容器后）
 
 ```bash
 # 改 blaslt_release_eval.sh 顶部配置区：
 #   model_path  → 你的模型路径
-#   ip / port   → 服务地址
+#   port        → 服务实际端口
 #   base_data_path → EvalScope 数据集根
 
 # enable_thinking=false → 默认 BW 上大多数模型
