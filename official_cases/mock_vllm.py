@@ -86,6 +86,16 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError: body = {}
         p = self.path
         if p.startswith("/v1/chat/completions"):
+            # 忠实模拟 SGLang 两个已文档化的拒绝行为（负向用例依赖）
+            ctk = body.get("chat_template_kwargs") or {}
+            # ① Hy3 不支持 reasoning_effort=max
+            if body.get("reasoning_effort") == "max":
+                self._send(400, {"error": "reasoning_effort=max is not supported by Hy3"})
+                return
+            # ② enable_thinking=false 与 reasoning_effort 同时出现 → 矛盾，拒绝
+            if ctk.get("enable_thinking") is False and ctk.get("reasoning_effort"):
+                self._send(400, {"error": "enable_thinking=false conflicts with reasoning_effort"})
+                return
             self._send(200, make_chat_response(body.get("model", "mock"), body))
         elif p.startswith("/v1/rerank"):
             self._send(200, make_rerank_response())

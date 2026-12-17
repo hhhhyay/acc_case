@@ -9,21 +9,53 @@
 ## 快速上手
 
 ```bash
-# ===== 已经在跑服务，给模型路径就行 =====
+# ===== vLLM 服务（默认端口 8000）=====
 bash run_official_cases.sh \
     --model /model/Qwen3.5-35B-A3B \
-    --url http://127.0.0.1:8000/v1
+    --url http://127.0.0.1:8000/v1 \
+    --backend vllm
 
-# ===== SGLang 服务（端口 30000）=====
+# ===== SGLang 服务（默认端口 30000）=====
 bash run_official_cases.sh \
     --model /model/deepseek-v4.1-flash \
-    --url http://127.0.0.1:30000/v1
+    --url http://127.0.0.1:30000/v1 \
+    --backend sglang
 
 # ===== 跳过自动识别，直接指定系列 =====
 bash run_official_cases.sh --series deepseek --url http://127.0.0.1:8000/v1
 
 # ===== 只跑基础用例（跳过 VL 多模态 / Rerank / Embedding）=====
 bash run_official_cases.sh --model /model/Qwen3.5-35B-A3B --url http://127.0.0.1:8000/v1 --only basic
+```
+
+## vLLM 与 SGLang 的差异处理
+
+| 差异点 | vLLM | SGLang | 脚本处理 |
+|--------|------|--------|----------|
+| 默认端口 | 8000 | 30000 | 自查 `--url`，不强制 |
+| `reasoning_effort` 位置 | `chat_template_kwargs` 内 | **请求顶层字段** | `sglang_override` 自动搬到顶层 |
+| `top_k` / `min_p` / `repetition_penalty` | 视模型而定 | 顶层扩展参数 | SGLang 专有用例直接放顶层 |
+| Hy3 `reasoning_effort=max` | — | **拒绝**（4xx） | 负向用例，期望 4xx 即 PASS |
+| Qwen4 `enable_thinking=false` + `reasoning_effort` 冲突 | — | **报错拒绝** | 负向用例 + `model_match: qwen4` 限定 |
+
+负向用例用 `"expect": {"http_in": [400, 422, 500]}` 声明，服务端**正确拒绝**才算 PASS。
+
+## 用例自动适配（避免误报）
+
+真实环境验证中发现两类误报，已用自动适配解决：
+
+| 场景 | 处理 |
+|------|------|
+| Qwen4 专属负向行为套到 Qwen3 上 | `model_match` 正则限定，不匹配则 SKIP 并注明原因 |
+| 纯文本模型（如 GLM-4.7-Flash）跑多模态用例 | 读 `config.json` 自动探测视觉能力，不支持则 SKIP |
+
+```bash
+# 视觉能力默认 auto 探测（--model 目录下 config.json）
+bash run_official_cases.sh --model /model/GLM-4.7-Flash --url http://127.0.0.1:8000/v1
+
+# 也可强制指定
+bash run_official_cases.sh --model ... --url ... --vision yes   # 强制跑多模态
+bash run_official_cases.sh --model ... --url ... --vision no    # 强制跳过
 ```
 
 执行完毕报告在 `reports/<时间戳>_<series>/`：
@@ -96,6 +128,20 @@ python selftest.py
 `selftest.py` 会在同进程内起 mock 服务（`mock_vllm.py`），跑完全部系列的 smoke case，
 用于回归验证 `run_cases.py` 的 URL 拼接、判定逻辑、报告目录创建是否正常。
 
+## 真实验证记录（h20-6，2026-12-17）
+
+在 h20-6（8× H20-3e 143GB）上用真实模型 + 真实推理框架跑通：
+
+| 后端 | 版本 | 模型 | GPU | 端口 | 结果 |
+|------|------|------|-----|------|------|
+| vLLM | 0.35.0 | Qwen3-4B | 0 | 18000 | 5 PASS / 0 FAIL / 1 SKIP |
+| SGLang | 0.5.21 | Qwen3-4B | 1 | 18001 | 6 PASS / 0 FAIL / 2 SKIP |
+| vLLM | 0.35.0 | GLM-4.7-Flash | 2 | 18002 | 4 PASS / 0 FAIL / 1 SKIP |
+
+验证覆盖：系列自动识别、`enable_thinking` 开关、`reasoning_effort` 三档、
+SGLang 顶层 `reasoning_effort` + `top_k`/`presence_penalty` 扩展参数、
+`/v1/models` 端点、模型限定用例正确 SKIP、纯文本模型多模态用例正确 SKIP。
+
 ## 参数表
 
 
@@ -103,9 +149,11 @@ python selftest.py
 |------|------|------|
 | `--model` | 模型路径/名称（自动识别用） | — |
 | `--url` | 服务 URL（含 `/v1`） | — |
+| `--backend` | `vllm` / `sglang`，决定 SGLang 专有用例与参数形态 | `vllm` |
 | `--series` | 跳过自动识别，直接指定系列 | 自动 |
 | `--only` | `all` / `basic` / `endpoints` | `all` |
-| `--timeout` | 单条 case curl 超时秒数 | `60` |
+| `--timeout` | 单条 case 请求超时秒数 | `60` |
+| `--vision` | `auto` / `yes` / `no`，多模态用例开关 | `auto` |
 
 退出码：`0` = 全 PASS 或 仅 SKIP，`1` = 有 FAIL
 
