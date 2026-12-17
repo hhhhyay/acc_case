@@ -1190,6 +1190,224 @@ CASES_BY_SERIES["qwen_coder"] = [
 
 
 # ===========================================================================
+# vLLM-Omni 官方用例（docs.vllm.ai/projects/vllm-omni → online_serving）
+#   Qwen2.5-Omni / Qwen3-Omni：modalities 控制输出模态 + 四种 query-type
+#   TTS 模型：/v1/audio/speech 二进制音频
+# ===========================================================================
+CASES_BY_SERIES["vllm_omni"] = [
+    {
+        "name": "omni_chat_text_only",
+        "category": "basic",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{"role": "user", "content": "Describe vLLM in brief."}],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 modalities=[\"text\"]：只出文本（跳过音频生成阶段）",
+    },
+    {
+        "name": "omni_chat_text_audio",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{"role": "user", "content": "Describe vLLM in brief."}],
+            "modalities": ["text", "audio"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True, "audio_in_choices": True},
+        "desc": "官方 modalities=[\"text\",\"audio\"]：文本 + 音频双模态输出（message.audio）",
+        "auto_skip_on": {
+            "http": [400, 422, 500],
+            "body_contains": ["audio", "modalities", "omni", "not support"],
+            "reason": "服务未启用音频输出（非 vLLM-Omni 或该模型无语音输出）",
+        },
+        "auto_skip_if_no_audio": True,
+    },
+    {
+        "name": "omni_audio_input",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "audio_url", "audio_url": {"url": "__MEDIA_AUDIO__"}},
+                    {"type": "text", "text": "What can you hear in this audio?"},
+                ],
+            }],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 query-type=text/audio：audio_url 输入 + 文本输出",
+        "requires_modality": "audio",
+    },
+    {
+        "name": "omni_image_input",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
+                    {"type": "text", "text": "Describe the image briefly."},
+                ],
+            }],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 --image-path：image_url 输入 + 文本输出",
+        "requires_modality": "image",
+    },
+    {
+        "name": "omni_video_input",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "video_url", "video_url": {"url": "__MEDIA_VIDEO__"}},
+                    {"type": "text", "text": "Describe the video in one sentence."},
+                ],
+            }],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 --video-path：video_url 输入 + 文本输出",
+        "requires_modality": "video",
+    },
+    {
+        "name": "omni_mixed_modalities",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": "__MEDIA_IMAGE__"}},
+                    {"type": "audio_url", "audio_url": {"url": "__MEDIA_AUDIO__"}},
+                    {"type": "text", "text": "Analyze all the media content and provide a summary."},
+                ],
+            }],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 query-type=mixed_modalities：图片 + 音频 + 文本混合输入",
+    },
+    {
+        "name": "omni_multi_audios",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "audio_url", "audio_url": {"url": "__MEDIA_AUDIO__"}},
+                    {"type": "audio_url", "audio_url": {"url": "__MEDIA_AUDIO__"}},
+                    {"type": "text", "text": "Are these two audios the same?"},
+                ],
+            }],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 query-type=multi_audios：单请求多段 audio_url",
+        "requires_modality": "audio",
+    },
+    {
+        "name": "omni_use_audio_in_video",
+        "category": "multimodal",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "video_url", "video_url": {"url": "__MEDIA_VIDEO__"}},
+                    {"type": "text", "text": "What can you hear in this video? Use the audio track."},
+                ],
+            }],
+            "modalities": ["text"],
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "content_nonempty": True},
+        "desc": "官方 query-type=use_audio_in_video：视频音轨参与理解",
+        "requires_modality": "video",
+    },
+    {
+        "name": "omni_stream_text",
+        "category": "stream",
+        "path": "/v1/chat/completions",
+        "backends": ["vllm"],
+        "json": {
+            "messages": [{"role": "user", "content": "Describe vLLM in brief."}],
+            "modalities": ["text"],
+            "stream": True,
+            "max_tokens": 512,
+        },
+        "expect": {"http": 200, "sse_events_min": 2, "sse_content_nonempty": True},
+        "desc": "官方流式（当前仅文本模态支持 stream，音频仍整段返回）",
+    },
+    {
+        "name": "models_endpoint",
+        "category": "basic",
+        "path": "/v1/models",
+        "method": "GET",
+        "expect": {"http": 200},
+        "desc": "GET /v1/models",
+    },
+]
+
+CASES_BY_SERIES["omni_tts"] = [
+    {
+        "name": "speech_tts",
+        "category": "endpoint",
+        "path": "/v1/audio/speech",
+        "backends": ["vllm"],
+        "json": {
+            "input": "Hello, how are you?",
+            "voice": "vivian",
+            "language": "English",
+            "response_format": "wav",
+        },
+        "expect": {
+            "http": 200,
+            "binary_min_bytes": 2000,
+            "content_type_contains": "audio",
+        },
+        "desc": "官方 TTS：/v1/audio/speech 返回 wav 二进制",
+        "auto_skip_on": {
+            "http": [400, 404, 422, 500],
+            "body_contains": ["speech", "voice", "tts", "not support", "not found"],
+            "reason": "服务未启用 /v1/audio/speech",
+        },
+    },
+    {
+        "name": "models_endpoint",
+        "category": "basic",
+        "path": "/v1/models",
+        "method": "GET",
+        "expect": {"http": 200},
+        "desc": "GET /v1/models",
+    },
+]
+
+
+# ===========================================================================
 # MD §2 通用七类（C-01..C-07）+ §5 SGLang Advanced Features 的通用用例
 # 与系列无关，按能力矩阵挂到各系列上
 # ===========================================================================
@@ -1542,22 +1760,23 @@ def _shared_cases_for(series: str) -> list[dict]:
             },
         })
 
-    # ---- C-02 多轮对话 ----
-    out.append({
-        "name": "multi_turn",
-        "category": "basic",
-        "path": "/v1/chat/completions",
-        "json": {
-            "messages": [
-                {"role": "user", "content": "记住数字 42。"},
-                {"role": "assistant", "content": "好的，我记住了 42。"},
-                {"role": "user", "content": "我刚才让你记住的数字是多少？只回答数字。"},
-            ],
-            "max_tokens": 2048,
-        },
-        "expect": {"http": 200, "content_nonempty": True},
-        "desc": "C-02 多轮对话历史一致性",
-    })
+    # ---- C-02 多轮对话（非对话服务不挂） ----
+    if series not in {"omni_tts", "qwen_reranker", "qwen_embedding"}:
+        out.append({
+            "name": "multi_turn",
+            "category": "basic",
+            "path": "/v1/chat/completions",
+            "json": {
+                "messages": [
+                    {"role": "user", "content": "记住数字 42。"},
+                    {"role": "assistant", "content": "好的，我记住了 42。"},
+                    {"role": "user", "content": "我刚才让你记住的数字是多少？只回答数字。"},
+                ],
+                "max_tokens": 2048,
+            },
+            "expect": {"http": 200, "content_nonempty": True},
+            "desc": "C-02 多轮对话历史一致性",
+        })
 
     # ---- §5.1/§5.2 流式（SGLang） ----
     if series in REASONING_PARSER_SERIES:
@@ -1988,6 +2207,10 @@ def _curl(url: str, json_body: dict | None = None, method: str = "POST",
             headers={"Content-Type": "application/json"} if method != "GET" else {},
         )
         latency = (time.time() - t0) * 1000
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        # 二进制响应（TTS /v1/audio/speech 返回 wav）不能按文本判定，转成可解析的标记
+        if ctype and not any(k in ctype for k in ("json", "text", "event-stream")):
+            return resp.status_code, f"<binary bytes={len(resp.content)} content_type={ctype}>", latency
         return resp.status_code, resp.text, latency
     except _r.RequestException as e:
         latency = (time.time() - t0) * 1000
@@ -2137,6 +2360,22 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
         passed = False
         reasons.append(f"HTTP {http_code} (期望 {expected_http})")
 
+    # ---------- 二进制响应（TTS /v1/audio/speech） ----------
+    if expect.get("binary_min_bytes") or expect.get("content_type_contains"):
+        m = re.match(r"<binary bytes=(\d+) content_type=([^>]*)>", (body or "").strip())
+        if not m:
+            passed = False
+            reasons.append(f"响应不是二进制音频: {(body or '')[:80]}")
+            return passed, reasons
+        n_bytes, ctype = int(m.group(1)), m.group(2)
+        if expect.get("binary_min_bytes") and n_bytes < expect["binary_min_bytes"]:
+            passed = False
+            reasons.append(f"音频 {n_bytes} 字节 < {expect['binary_min_bytes']}")
+        if expect.get("content_type_contains") and expect["content_type_contains"] not in ctype:
+            passed = False
+            reasons.append(f"Content-Type={ctype} 不含 {expect['content_type_contains']}")
+        return passed, reasons
+
     # ---------- 流式用例：走 SSE 聚合判定 ----------
     if any(k.startswith("sse_") for k in expect):
         sse = _parse_sse(body)
@@ -2197,6 +2436,24 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
     # 判定规则
     msg = (data.get("choices") or [{}])[0].get("message", {})
     finish_reason = (data.get("choices") or [{}])[0].get("finish_reason")
+
+    # vLLM-Omni：modalities 控制的输出形态
+    if expect.get("choices_min"):
+        n_choices = len(data.get("choices") or [])
+        if n_choices < expect["choices_min"]:
+            passed = False
+            reasons.append(f"choices={n_choices} < {expect['choices_min']}（文本/音频应为多 choice）")
+    if expect.get("audio_in_choices"):
+        has_audio = False
+        for ch in data.get("choices") or []:
+            a = (ch.get("message") or {}).get("audio")
+            if isinstance(a, dict) and (a.get("data") or a.get("url")):
+                has_audio = True
+            elif isinstance(a, list) and a:
+                has_audio = True
+        if not has_audio:
+            passed = False
+            reasons.append("choices[*].message.audio 为空（未返回音频输出）")
 
     if expect.get("content_nonempty"):
         content = msg.get("content", "")
@@ -2477,6 +2734,18 @@ def run_series(series: str, served_model: str, base_url: str,
                         _msg = {}
                     if not (_msg.get("reasoning_content") or _msg.get("reasoning")):
                         skip_reason_dyn = "响应无 reasoning_content，该模型/服务不产出思维链"
+            if (not skip_reason_dyn and case.get("auto_skip_if_no_audio")
+                    and http_code == 200):
+                try:
+                    _choices = json.loads(body).get("choices") or []
+                except (json.JSONDecodeError, AttributeError):
+                    _choices = []
+                _has_audio = any(
+                    (c.get("message") or {}).get("audio") for c in _choices
+                )
+                if not _has_audio:
+                    skip_reason_dyn = ("服务未返回音频输出：上游 vLLM 镜像通常不支持 omni 语音输出，"
+                                       "需 vLLM-Omni 镜像（vllm serve --omni）")
             if not skip_reason_dyn and case.get("auto_skip_if_no_tool_calls") and http_code == 200:
                 sse = _parse_sse(body)
                 if sse["events"] > 0 and not sse["tool_calls"] and not sse["reasoning"].strip():

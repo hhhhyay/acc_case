@@ -114,9 +114,11 @@ bash run_official_cases.sh --model ... --url ... --vision no    # 强制跳过
 | `step` | `step-5`, `stepfun` | 21 | reasoning_effort low/medium/high + image_url |
 | `ling` | `ling-1t`, `inclusionai/ling` | 19 | enable_thinking bool |
 | `image_gen` | `glm-image`, `h3-image`, `flux`, `wan-2` | 4 | chat 生图 t2i/i2i + 官方采样 0.9/0.75 |
+| `vllm_omni` | `omni`, `minicpm-o`, `cosmos3`, `bagel` | 11 | vLLM-Omni：`modalities` 文本/音频输出 + 4 种 query-type |
+| `omni_tts` | `qwen3-tts`, `cosyvoice`, `chatterbox` | 2 | vLLM-Omni TTS：`/v1/audio/speech` 二进制音频 |
 | `generic` | 所有无法匹配的 | 9 | 基础 chat + models 端点 + 通用结构化 |
 
-合计 **299 条**（`python3 -c "import run_cases; print(sum(len(v) for v in run_cases.CASES_BY_SERIES.values()))"`）。
+合计 **310 条**（`python3 -c "import run_cases; print(sum(len(v) for v in run_cases.CASES_BY_SERIES.values()))"`）。
 
 `identify_model.py` 可单独测试：
 
@@ -170,6 +172,37 @@ python3 identify_model.py --json /model/mystery-model-999
 
 ---
 
+## vLLM-Omni 用例（官方 online_serving）
+
+来源：[Qwen2.5-Omni online serving](https://docs.vllm.ai/projects/vllm-omni/en/latest/user_guide/examples/online_serving/qwen2_5_omni/)、
+[Qwen3-Omni online serving](https://docs.vllm.ai/projects/vllm-omni/en/latest/user_guide/examples/online_serving/qwen3_omni/)。
+服务启动方式（官方）：`vllm serve Qwen/Qwen2.5-Omni-7B --omni --port 8091`。
+
+| 用例 | 官方出处 | 判定 |
+|---|---|---|
+| `omni_chat_text_only` | `modalities: ["text"]` | content 非空 |
+| `omni_chat_text_audio` | `modalities: ["text","audio"]` / 默认即 text+audio | `choices[*].message.audio` 非空 |
+| `omni_audio_input` | `--audio-path` / query-type=audio | content 非空 |
+| `omni_image_input` | `--image-path` | content 非空 |
+| `omni_video_input` | `--video-path` | content 非空 |
+| `omni_mixed_modalities` | query-type=`mixed_modalities`（图+音+文） | content 非空 |
+| `omni_multi_audios` | query-type=`multi_audios`（单请求多段音频） | content 非空 |
+| `omni_use_audio_in_video` | query-type=`use_audio_in_video` | content 非空 |
+| `omni_stream_text` | Stream Output（当前仅文本支持流式） | SSE content 非空 |
+| `speech_tts`（`omni_tts`） | TTS 模型 `/v1/audio/speech` | 200 + `audio/*` + 字节数 ≥ 2000 |
+
+能力缺失自动降级：
+
+- 上游 `vllm/vllm-openai` 镜像能跑 Omni 模型的**输入侧**（图/视频/音频/混合），但**不产出语音**；
+  此时 `omni_chat_text_audio` 转 SKIP 并提示需要 vLLM-Omni 镜像，而不是 FAIL。
+- `/v1/audio/speech` 不存在（404）时 `speech_tts` 转 SKIP。
+- 纯 TTS 服务不挂 chat 类通用用例（`omni_tts` / reranker / embedding 均排除 `multi_turn`）。
+
+> 已知环境问题：节点上的 `vllm/vllm-omni:v0.29.0rc1` 内置 vLLM 0.28，启动即报
+> `ModuleNotFoundError: vllm.entrypoints.launchers`，需换匹配版本镜像（无外网环境需预先导入）。
+
+---
+
 ## 判定逻辑
 
 每条 case 自动执行 curl，判定规则：
@@ -207,7 +240,7 @@ SKIP 条件：
 ```bash
 cd official_cases
 python selftest.py
-# 期望输出: 17 系列（vllm + sglang 两个后端）全部 PASS，总计 FAIL = 0
+# 期望输出: 19 系列（vllm + sglang 两个后端）全部 PASS，总计 FAIL = 0
 ```
 
 `selftest.py` 会在同进程内起 mock 服务（`mock_vllm.py`），跑完全部系列的 smoke case，
@@ -275,6 +308,7 @@ bash run_official_cases.sh --model /model/Qwen3-VL-4B-Instruct --url ... --media
 | vLLM | 0.35.0 | Qwen3-4B | 0 | 18060 | `qwen` | 17 PASS / 0 FAIL / 12 SKIP（299 用例版全量） |
 | SGLang | 0.5.21 | Qwen3-4B | 1 | 18070 | `qwen` | 21 PASS / 0 FAIL / 8 SKIP（§5.1~§5.4 的 sglang 专有项全通过） |
 | vLLM | 0.35.0 | Qwen3-VL-4B-Instruct | 2 | 18080 | `qwen_vl` | 13 PASS / 0 FAIL / 9 SKIP（图片+视频 + 结构化/多轮） |
+| vLLM | 0.35.0 | Qwen2.5-Omni-7B | 0 | 18090 | `vllm_omni` | 10 PASS / 0 FAIL / 1 SKIP（音频输出需 vLLM-Omni 镜像） |
 
 已知坑（用例已内置提示）：Instruct 非思考模型如果服务端误加 `--reasoning-parser`，
 整段回答会被判成 reasoning、`content` 为 null，用例会报

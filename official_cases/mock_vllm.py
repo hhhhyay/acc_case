@@ -74,6 +74,10 @@ def make_chat_response(model: str, body: dict) -> dict:
         finish = "length"
 
     msg = {"role": "assistant", "content": content}
+    # vLLM-Omni：modalities 含 audio 时返回语音输出
+    mods = body.get("modalities") or []
+    if isinstance(mods, list) and "audio" in mods:
+        msg["audio"] = {"data": "UklGRiQAAABXQVZF", "format": "wav", "transcript": content}
     # 关闭思考或无 reasoning parser 时不返回 reasoning
     ctk = body.get("chat_template_kwargs") or {}
     thinking_off = ctk.get("enable_thinking") is False
@@ -203,6 +207,14 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif p.startswith("/v1/audio/transcriptions"):
             self._send(200, {"text": "mock transcription result"})
+        elif p.startswith("/v1/audio/speech"):
+            # TTS：返回二进制 wav（RIFF 头 + 静音），模拟真实端点
+            wav = b"RIFF" + b"\x00\x00\x00\x00" + b"WAVEfmt " + b"\x00" * 2000
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(wav)))
+            self.end_headers()
+            self.wfile.write(wav)
         else:
             self._send(404, {"error": f"unsupported path {p}"})
 

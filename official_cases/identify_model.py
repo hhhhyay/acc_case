@@ -4,10 +4,22 @@ from __future__ import annotations
 import sys, json, os, re
 
 SERIES_RULES: list[dict] = [
+    # ------- vLLM-Omni：TTS 模型（必须在 omni / qwen 之前）-------
+    {"series": "omni_tts",
+     "patterns": [r"\bqwen3[-_]?tts\b", r"\btts\b", r"cosyvoice", r"chatterbox",
+                  r"breeze[-_]?tts", r"[-_]auk\b"],
+     "confidence": "exact", "features": ["audio_speech_endpoint", "text_to_speech"]},
+
     # ------- 生图模型（必须在 glm / minimax 之前，否则会被误判为对话模型）-------
     {"series": "image_gen",
      "patterns": [r"glm[-_]?image", r"h3[-_]?image", r"\bflux\b", r"\bwan[-_]?2", r"[-_]image\b"],
      "confidence": "exact", "features": ["t2i", "i2i", "chat_image_output"]},
+
+    # ------- vLLM-Omni：omni-modality 对话模型（必须在 qwen 之前）-------
+    {"series": "vllm_omni",
+     "patterns": [r"\bomni\b", r"minicpm[-_]?o\b", r"cosmos3", r"\bbagel\b"],
+     "confidence": "exact",
+     "features": ["modalities_text_audio", "audio_output", "mixed_modalities"]},
 
     # ------- 专用端点（reranker/embedding 必须在 qwen 基础系列之前）-------
     {"series": "qwen_reranker", "patterns": [r"\breranker\b", r"bge[-_]?reranker"], "confidence": "exact",
