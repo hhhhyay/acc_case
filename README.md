@@ -8,31 +8,31 @@
 
 ## Clone 方式
 
+仓库已公开（Public），不需要 GitHub 账号或代理加速镜像，以下任选其一：
+
 ```bash
-# 直连（需要 GitHub 访问权限，仓库是 Private）
+# 1. 直连
 git clone https://github.com/hhhhyay/acc_case.git
 
-# HTTPS 代理（有 HTTP 代理的话）
-git clone -c http.proxy=http://<proxy_host>:<port> \
-        -c https.proxy=http://<proxy_host>:<port> \
+# 2. GitHub 加速镜像（国内网络直连 GitHub 较慢时，任选一个）
+git clone https://ghfast.top/https://github.com/hhhhyay/acc_case.git
+git clone https://ghproxy.com/https://github.com/hhhhyay/acc_case.git
+git clone https://mirror.ghproxy.com/https://github.com/hhhhyay/acc_case.git
+git clone https://gh-proxy.com/https://github.com/hhhhyay/acc_case.git
+
+# 3. Gitee 镜像（如果有人同步了的话）
+git clone https://gitee.com/hhhhyay/acc_case.git
+
+# 4. 有代理时直接用（临时，clone 完自动失效）
+git clone -c http.proxy=http://<host>:<port> \
+        -c https.proxy=http://<host>:<port> \
         https://github.com/hhhhyay/acc_case.git
+```
 
-# SOCKS5 代理
-git clone -c http.proxy=socks5://<proxy_host>:<port> \
-        -c https.proxy=socks5://<proxy_host>:<port> \
-        https://github.com/hhhhyay/acc_case.git
-
-# 一次性设置全局代理（只对当前用户生效）
-git config --global http.proxy http://<proxy_host>:<port>
-git config --global https.proxy http://<proxy_host>:<port>
-# 用完记得关掉
-git config --global --unset http.proxy
-git config --global --unset https.proxy
-
-# 环境变量方式（影响 git 和 curl 都生效）
-export https_proxy=http://<proxy_host>:<port>
-export http_proxy=http://<proxy_host>:<port>
-git clone https://github.com/hhhhyay/acc_case.git
+如果要从服务器/节点上 clone，加速镜像通常最稳：
+```bash
+# BW 节点上（大概率外网不稳定）
+git clone https://ghfast.top/https://github.com/hhhhyay/acc_case.git
 ```
 
 ---
