@@ -1,0 +1,79 @@
+{
+  "series": "qwen",
+  "served_model": "mock-model",
+  "base_url": "http://127.0.0.1:18002/v1",
+  "run_at": "2026-12-17 22:13:04",
+  "summary": {
+    "total": 6,
+    "pass": 0,
+    "fail": 5,
+    "skip": 1
+  },
+  "results": [
+    {
+      "name": "basic_chat_default",
+      "category": "basic",
+      "status": "FAIL",
+      "http": 502,
+      "latency_ms": 8462.0,
+      "reasons": [
+        "HTTP 502 (期望 200)",
+        "content 为空"
+      ],
+      "raw_file": "reports\\test_all\\01_basic_chat_default.raw"
+    },
+    {
+      "name": "think_on",
+      "category": "thinking",
+      "status": "FAIL",
+      "http": 502,
+      "latency_ms": 7298.0,
+      "reasons": [
+        "HTTP 502 (期望 200)",
+        "content 为空"
+      ],
+      "raw_file": "reports\\test_all\\02_think_on.raw"
+    },
+    {
+      "name": "think_off",
+      "category": "thinking",
+      "status": "FAIL",
+      "http": 502,
+      "latency_ms": 6078.0,
+      "reasons": [
+        "HTTP 502 (期望 200)",
+        "content 为空"
+      ],
+      "raw_file": "reports\\test_all\\03_think_off.raw"
+    },
+    {
+      "name": "sampling_two_modes",
+      "category": "basic",
+      "status": "FAIL",
+      "http": 502,
+      "latency_ms": 5749.0,
+      "reasons": [
+        "HTTP 502 (期望 200)",
+        "content 为空"
+      ],
+      "raw_file": "reports\\test_all\\04_sampling_two_modes.raw"
+    },
+    {
+      "name": "tool_calling_basic",
+      "category": "tool",
+      "status": "SKIP",
+      "reason": "需要 --enable-auto-tool-choice --tool-call-parser hermes"
+    },
+    {
+      "name": "models_endpoint",
+      "category": "basic",
+      "status": "FAIL",
+      "http": 502,
+      "latency_ms": 6359.0,
+      "reasons": [
+        "HTTP 502 (期望 200)"
+      ],
+      "raw_file": "reports\\test_all\\06_models_endpoint.raw"
+    }
+  ]
+}

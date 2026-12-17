@@ -790,28 +790,22 @@ CASES_BY_SERIES: dict[str, list[dict]] = {
 # ---------------------------------------------------------------------------
 def _curl(url: str, json_body: dict | None = None, method: str = "POST",
           timeout: int = 60, extra: str = "") -> tuple[int, str, float]:
-    """执行 curl，返回 (http_code, body, latency_ms)"""
-    cmd = ["curl", "-s", "-m", str(timeout), "-w", "\n%{http_code}"]
-    if extra:
-        cmd.extend(extra.split())
-    if method == "GET":
-        cmd.append(url)
-    else:
-        cmd.extend(["-H", "Content-Type: application/json", "-d", json.dumps(json_body, ensure_ascii=False)])
-        cmd.append(url)
+    """用 requests 发 HTTP 请求（跨平台，Windows/Linux 都稳）。"""
+    import requests as _r  # 懒导入，避免启动就报缺依赖
     t0 = time.time()
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
-    latency = (time.time() - t0) * 1000
-    raw = proc.stdout
-    if proc.returncode != 0 and not raw:
-        return 0, proc.stderr.strip(), latency
-    parts = raw.rsplit("\n", 1)
-    body = parts[0]
     try:
-        code = int(parts[1].strip()) if len(parts) > 1 else 0
-    except ValueError:
-        code = 0
-    return code, body, latency
+        resp = _r.request(
+            method=method,
+            url=url,
+            json=json_body if method != "GET" else None,
+            timeout=timeout,
+            headers={"Content-Type": "application/json"} if method != "GET" else {},
+        )
+        latency = (time.time() - t0) * 1000
+        return resp.status_code, resp.text, latency
+    except _r.RequestException as e:
+        latency = (time.time() - t0) * 1000
+        return 0, f"requests error: {e}", latency
 
 
 def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
