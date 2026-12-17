@@ -229,11 +229,125 @@ print(json.dumps(cfg, ensure_ascii=False, separators=(",", ":")))
 }
 
 # ------- 参数解析 -------
+# 支持 --flag value 形式的完整覆盖，也保留原有位置参数：
+#   bash blaslt_release_eval.sh                              # 全用默认值
+#   bash blaslt_release_eval.sh true                         # 位置参数: thinking
+#   bash blaslt_release_eval.sh true "humaneval,gpqa_diamond" # 位置参数: thinking + datasets
+#   bash blaslt_release_eval.sh \
+#       --model /model/qwen3.5/Qwen3.5-35B-A3B \
+#       --port 8835 \
+#       --thinking true \
+#       --datasets humaneval,gpqa_diamond \
+#       --max-tokens '{"humaneval":20480,"gpqa_diamond":20480,"real_world_qa":65536}' \
+#       --reasoning-effort '{"humaneval":"low","gpqa_diamond":"low"}'
+#
+# 优先级：命令行 --flag > 位置参数 > 脚本顶部默认值
+
 enable_thinking="${default_enable_thinking}"
 datasets_csv="${default_datasets_csv}"
-[[ $# -ge 1 && "$1" =~ ^(true|TRUE|True|false|FALSE|False)$ ]] \
-    && enable_thinking="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-[[ $# -ge 2 && -n "${2:-}" ]] && datasets_csv="$2"
+cl_model_path=""
+cl_port=""
+cl_max_tokens=""
+cl_reasoning_effort=""
+
+# 1) 先把 --flag value 从 $@ 里剥离出来，剩余的就是位置参数
+positional=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --model)              cl_model_path="$2";        shift 2 ;;
+        --port)               cl_port="$2";             shift 2 ;;
+        --thinking)           enable_thinking="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"; shift 2 ;;
+        --datasets)           datasets_csv="$2";        shift 2 ;;
+        --max-tokens)         cl_max_tokens="$2";       shift 2 ;;
+        --reasoning-effort)   cl_reasoning_effort="$2"; shift 2 ;;
+        --limit)              limit="$2";               shift 2 ;;
+        --batch)              batch="$2";               shift 2 ;;
+        --data-path)          base_data_path="$2";      shift 2 ;;
+        --help|-h)
+            cat <<'HELP'
+blaslt_release_eval.sh — EvalScope 发版验收客户端
+
+位置参数（向后兼容）：
+  $1  enable_thinking   true | false    （默认 false）
+  $2  datasets_csv     逗号分隔数据集   （默认 humaneval,gpqa_diamond,real_world_qa,math_vista,wenet_speech）
+
+完整参数（覆盖脚本顶部默认值）：
+  --model PATH            模型路径
+  --port INT              服务端口
+  --thinking BOOL         enable_thinking
+  --datasets CSV          数据集列表
+  --max-tokens JSON       按数据集覆盖 max_tokens
+                            '{"humaneval":20480,"gpqa_diamond":20480,"math_vista":65536}'
+  --reasoning-effort JSON 按数据集覆盖 reasoning_effort
+                            '{"humaneval":"low","gpqa_diamond":"low"}'
+  --limit NONE|INT|FLOAT  EvalScope --limit
+  --batch INT             --eval-batch-size
+  --data-path DIR         base_data_path
+
+示例：
+  bash blaslt_release_eval.sh --model /model/qwen3.5/Qwen3.5-35B-A3B \
+      --thinking true \
+      --max-tokens '{"humaneval":20480,"gpqa_diamond":20480,"real_world_qa":65536,"math_vista":65536}' \
+      --reasoning-effort '{"humaneval":"low","gpqa_diamond":"low","real_world_qa":"low","math_vista":"low"}'
+HELP
+            exit 0 ;;
+        *)
+            positional+=("$1"); shift ;;
+    esac
+done
+
+# 2) 位置参数兜底（兼容老用法）
+[[ ${#positional[@]} -ge 1 && "${positional[0]}" =~ ^(true|TRUE|True|false|FALSE|False)$ ]] \
+    && enable_thinking="$(printf '%s' "${positional[0]}" | tr '[:upper:]' '[:lower:]')"
+[[ ${#positional[@]} -ge 2 && -n "${positional[1]:-}" ]] && datasets_csv="${positional[1]}"
+
+# 3) 覆盖脚本顶部默认值
+[[ -n "$cl_model_path" ]] && model_path="$cl_model_path"
+[[ -n "$cl_port" ]]       && port="$cl_port"
+
+# 4) --max-tokens / --reasoning-effort 合并进 dataset_generation_configs
+#    不解析 bash 关联数组的 dump（太脆），直接让 python3 读脚本顶部的硬编码 + 命令行覆盖，
+#    输出最终合并后的每一行赋值语句，eval 进来重建关联数组
+#
+#    如果命令行没传这俩参数，就保留脚本顶部 dataset_generation_configs 的默认值不动
+if [[ -n "$cl_max_tokens" || -n "$cl_reasoning_effort" ]]; then
+    # 提取脚本顶部 dataset_generation_configs=( ... ) 里的每一行 JSON 片段
+    local_configs_json="$(grep -A100 '^declare -A dataset_generation_configs=' "$0" \
+        | sed -n '/^(\s*$)/,/^)$/p' \
+        | sed -e 's/^\s*\[\([^]]*\)\]=\(.*\)/\1|\2/' \
+        | grep '|' \
+        | python3 -c '
+import json, sys
+d = {}
+for line in sys.stdin:
+    line = line.strip()
+    if not line or "|" not in line: continue
+    k, v = line.split("|", 1)
+    v = v.strip()
+    try: d[k] = json.loads(v)
+    except: pass
+print(json.dumps(d, ensure_ascii=False))')"
+    # python3 合并：当前 + --max-tokens + --reasoning-effort
+    final_json="$(python3 -c '
+import json, sys
+cur = json.loads(sys.argv[1] or "{}")
+mt  = json.loads(sys.argv[2] or "{}")
+re  = json.loads(sys.argv[3] or "{}")
+for ds, v in mt.items():   cur.setdefault(ds, {})["max_tokens"] = v
+for ds, v in re.items():   cur.setdefault(ds, {})["reasoning_effort"] = v
+print(json.dumps(cur, ensure_ascii=False))
+' "$local_configs_json" "${cl_max_tokens:-}" "${cl_reasoning_effort:-}")"
+    require_json "merged generation_config" "$final_json"
+    # 重建关联数组：先清空，再 python3 逐行输出 k=JSON 形式
+    unset dataset_generation_configs
+    declare -A dataset_generation_configs
+    eval "$(python3 -c '
+import json, sys
+for k, v in sorted(json.loads(sys.argv[1]).items()):
+    print(f"dataset_generation_configs[{k}]={json.dumps(v, ensure_ascii=False)}")
+' "$final_json")"
+    info "dataset_generation_configs merged → $(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]), ensure_ascii=False))' "$final_json")"
+fi
 
 # ------- 初始化 -------
 generation_config="${generation_config_template//__ENABLE_THINKING__/${enable_thinking}}"
