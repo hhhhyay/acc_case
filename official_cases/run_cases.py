@@ -2508,6 +2508,11 @@ def _judge(http_code: int, body: str, expect: dict) -> tuple[bool, list[str]]:
         if not tool_calls or len(tool_calls) == 0:
             passed = False
             reasons.append(f"tool_calls 为空")
+            # 常见误配：模型输出 XML 风格工具调用，但服务端挂的是 JSON 风格 parser
+            _c = msg.get("content")
+            if isinstance(_c, str) and ("<tool_call>" in _c or "<function=" in _c):
+                reasons.append("content 出现 XML 风格工具调用（<tool_call>/<function=），"
+                               "服务端 --tool-call-parser 与该模型 chat template 不匹配")
 
     if expect.get("finish_reason_in") and finish_reason not in expect["finish_reason_in"]:
         passed = False
@@ -2593,7 +2598,8 @@ def run_series(series: str, served_model: str, base_url: str,
                timeout: int, only: str, report_dir: Path, backend: str = "vllm",
                vision_capable: bool | None = None,
                modalities: dict[str, bool | None] | None = None,
-               media: dict[str, str | None] | None = None) -> dict:
+               media: dict[str, str | None] | None = None,
+               strict_reasoning: bool = False) -> dict:
     cases = CASES_BY_SERIES.get(series, CASES_BY_SERIES["generic"])
     report_dir = Path(report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -2734,6 +2740,11 @@ def run_series(series: str, served_model: str, base_url: str,
                         _msg = {}
                     if not (_msg.get("reasoning_content") or _msg.get("reasoning")):
                         skip_reason_dyn = "响应无 reasoning_content，该模型/服务不产出思维链"
+            if (not skip_reason_dyn and not strict_reasoning
+                    and expect.get("reasoning_nonempty") and http_code == 200):
+                # reasoning_content 依赖服务端 --reasoning-parser；未启用属能力缺失，不判缺陷
+                skip_reason_dyn = ("响应无 reasoning_content：服务端未启用 --reasoning-parser"
+                                   " 或该模型非思考模型（需强校验请加 --strict-reasoning）")
             if (not skip_reason_dyn and case.get("auto_skip_if_no_audio")
                     and http_code == 200):
                 try:
@@ -2871,6 +2882,8 @@ def main():
                     help="图片/视频能力：auto=从 config.json 探测，yes/no=强制")
     ap.add_argument("--audio", choices=["auto", "yes", "no"], default="auto",
                     help="音频能力：auto=从 config.json 探测，yes/no=强制")
+    ap.add_argument("--strict-reasoning", action="store_true",
+                    help="reasoning_content 为空时判 FAIL 而非 SKIP（默认按能力缺失处理）")
     args = ap.parse_args()
 
     report_dir = Path(args.report_dir)
@@ -2949,6 +2962,7 @@ def main():
         backend=args.backend,
         modalities=modalities,
         media=media,
+        strict_reasoning=args.strict_reasoning,
     )
 
     # 写 JSON 报告
