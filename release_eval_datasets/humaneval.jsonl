@@ -1,0 +1,2 @@
+{"prompt": "def add(a, b):\n    \"\"\"Return the sum of two numbers.\"\"\"\n", "entry_point": "add"}
+{"prompt": "def multiply(a, b):\n    \"\"\"Return the product of two numbers.\"\"\"\n", "entry_point": "multiply"}
