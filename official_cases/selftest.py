@@ -41,5 +41,30 @@ for backend in ("vllm", "sglang"):
         print(f"[verify] {series:16s} total={s['total']:2d} pass={s['pass']:2d} fail={s['fail']} skip={s['skip']}")
 
 srv.shutdown()
+
+# ---- 额外验证：只给 --base-url，靠 /v1/models 自报识别系列 ----
+import subprocess
+print("\n[verify] ===== CLI 自动识别（只给 --base-url） =====")
+srv2 = ThreadingHTTPServer(("127.0.0.1", 18098), mock_vllm.Handler)
+threading.Thread(target=srv2.serve_forever, daemon=True).start()
+
+cli_dir = tmpdir / "cli_auto"
+p = subprocess.run(
+    [sys.executable, str(Path(__file__).parent / "run_cases.py"),
+     "--base-url", "http://127.0.0.1:18098/v1",
+     "--report-dir", str(cli_dir),
+     "--media-mode", "offline",
+     "--vision", "no", "--audio", "no",
+     "--timeout", "10", "--only", "basic"],
+    capture_output=True, text=True, timeout=120,
+)
+out = p.stdout + p.stderr
+ok_cli = (p.returncode == 0) and ("来源: 服务自报" in out)
+print(f"[verify] CLI 退出码={p.returncode} 自动识别={'OK' if ok_cli else 'FAIL'}")
+if not ok_cli:
+    print(out[-800:])
+    overall_fail += 1
+srv2.shutdown()
+
 print(f"\n[verify] 总计 FAIL = {overall_fail}")
 sys.exit(0 if overall_fail == 0 else 1)
