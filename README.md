@@ -15,7 +15,11 @@ acc_case/
 ├── blaslt_qc/                       libhipblaslt 专项
 │   ├── step1_unit.py                Step 1 金标准（纯 PyTorch，零 vLLM 依赖）
 │   ├── step2_feature_slice.py       Step 2 场景化探测（VL patch / ASR encoder）
-│   ├── step3_release_eval.py        Step 3 端到端发版验收（vLLM 服务 + 评测数据集）
+│   ├── step3_eval_scope/            Step 3 正式发版验收（EvalScope bash，必用）
+│   │   ├── blaslt_release_eval.sh       发版验收裁剪版
+│   │   ├── evalscope_more_client.sh     完整版模板
+│   │   └── ...
+│   ├── step3_release_eval.py        Step 3 快速 smoke（DEPRECATED，手动检查用）
 │   └── README.md
 └── release_eval_datasets/           发版评测集字段约定 & 样例模板
     ├── README.md
@@ -59,32 +63,52 @@ python3 step2_feature_slice.py --json step2_vl_asr.json  2>&1 | tee step2_vl_asr
 
 **退出码**：0=PASS，1=FAIL
 
-### Step 3 — 端到端发版验收（跑 vLLM 服务）
+### Step 3 — 端到端发版验收（EvalScope，必用）
 
-**谁跑**：镜像入库后，发版责任人启动 vLLM 服务，对接评测集。
+**谁跑**：镜像入库后，发版责任人启动 vLLM/SGLang 服务，用 EvalScope 对接发版表格里的标准评测集。
 
+**前置**：EvalScope 已安装
 ```bash
-# 启服务
-docker run --gpus all -p 8000:8000 \
-  harbor.sourcefind.cn:5443/hcu/admin/base/vllm:<your-tag> \
-  vllm serve /model/Qwen3-VL-30B-A3B-Instruct \
-    --tensor-parallel-size 2 --gpu-memory-utilization 0.85 \
-    --trust-remote-code --host 0.0.0.0 --port 8000
-
-# 跑验收
-python3 step3_release_eval.py \
-    --base-url http://127.0.0.1:8000 \
-    --model /model/Qwen3-VL-30B-A3B-Instruct \
-    --dataset-dir /data/release_eval \
-    --image-dir /data/release_eval/images \
-    --audio-dir  /data/release_eval/audios \
-    --subset all --max-samples 20 \
-    --json-out step3_eval.json  2>&1 | tee step3_eval.log
+pip install evalscope -i https://pypi.mirrors.ustc.edu.cn/simple/ --trusted-host pypi.mirrors.ustc.edu.cn
 ```
 
-**通过标准**：每个已识别指标 **80%+ 样本**启发式质量分 ≥ 阈值。
+**改配置**（`step3_eval_scope/blaslt_release_eval.sh` 顶部）：
+```bash
+model_path="/model/qwen3.5/Qwen3.5-35B-A3B"   # ← 改成你的模型
+ip=127.0.0.1
+port=8835
+base_data_path="/das_dataset/eval_datas"
+```
 
-**退出码**：0=全部 PASS，1=有指标 FAIL，2=服务不可用
+**启服务**：
+```bash
+docker run --gpus all -p 8835:8835 \
+  harbor.sourcefind.cn:5443/hcu/admin/base/vllm:<your-tag> \
+  vllm serve "${model_path}" \
+    --tensor-parallel-size 2 --gpu-memory-utilization 0.85 \
+    --trust-remote-code --host 0.0.0.0 --port 8835
+```
+
+**跑验收**：
+```bash
+cd blaslt_qc/step3_eval_scope/
+
+# 默认：humaneval / gpqa_diamond / real_world_qa / math_vista / wenet_speech
+bash blaslt_release_eval.sh
+
+# enable_thinking=true → 推理模型
+bash blaslt_release_eval.sh true
+
+# 指定子集
+bash blaslt_release_eval.sh false "humaneval,gpqa_diamond,math_vista"
+```
+
+**EvalScope 自动能力**（脚本内置）：
+- 从 SGLang `/server_info` 或 vLLM `/v1/models` 探测服务端容量 → 钳制 max_tokens 到 92%
+- 相邻同配置数据集切段合并
+- 按数据集覆盖 batch / generation_config / dataset-args
+
+**退出码**：0=所有数据集跑完且无 crash；非 0=有数据集 FAIL 或 evalscope 异常
 
 ---
 

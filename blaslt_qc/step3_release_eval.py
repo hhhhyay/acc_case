@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# ⚠️  DEPRECATED —— 见 step3_eval_scope/ 目录下的 EvalScope bash 脚本
+#                   本文件仅保留作快速 smoke（手动评测前的 sanity check）
+#                   正式发版验收必须走 EvalScope：
+#                     bash step3_eval_scope/blaslt_release_eval.sh
+#===============================================================================
 """
-blaslt_qc_step3_release_eval.py —— 发版镜像质检 Step 3（端到端发版验收）
+blaslt_qc_step3_release_eval.py —— 发版镜像质检 Step 3（端到端发版验收 — DEPRECATED）
 ===========================================================================
 目的：对接发版表格中定义的评测指标，对 BF16 VL/ASR 模型做端到端验收。
 

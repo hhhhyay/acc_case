@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+#===============================================================================
+# blaslt 发版验收专用 — EvalScope 客户端
+#===============================================================================
+# 用途：Step 3 正式发版验收。对接 EvalScope 跑发版表格里的标准评测集。
+# 前置：vLLM / SGLang 服务已启动在 $ip:$port，EvalScope 已安装
+#       （pip install evalscope -i https://pypi.mirrors.ustc.edu.cn/simple/）
+#
+# 用法：
+#   bash blaslt_release_eval.sh               # 默认数据集 + enable_thinking=false
+#   bash blaslt_release_eval.sh true          # 开 thinking（QWen3.x 推理模型）
+#   bash blaslt_release_eval.sh false "humaneval,gpqa_diamond"   # 指定子集
+#
+# 退出码：0=所有数据集 PASS 且无 crash；非 0=有数据集 FAIL 或 evalscope 异常
+#===============================================================================
+
+set -euo pipefail
+
+# ------- 配置区（发版验收时按需改）--------
+
+model_path="/model/qwen3.5/Qwen3.5-35B-A3B"   # ← 改成你要验的模型
+ip=127.0.0.1
+port=8835
+batch=64
+limit=None                                     # None=全量，int=前N条，float=前N%
+
+# 数据集根目录（EvalScope 内置数据集自动下载；自定义数据集放在这个根下）
+base_data_path="/das_dataset/eval_datas"
+
+# 发版验收默认数据集（覆盖 VL + ASR + 代码 + 推理）
+default_enable_thinking=false
+default_datasets_csv="humaneval,gpqa_diamond,real_world_qa,math_vista,wenet_speech"
+
+# 自定义路径：数据集名→完整目录；空则模糊匹配 base_data_path
+custom_paths=()
+
+# 按数据集覆盖 batch
+declare -A dataset_batches=(
+    [real_world_qa]=32
+    [math_vista]=32
+    [wenet_speech]=16
+)
+
+# 按数据集覆盖 generation_config（只写差异 JSON）
+declare -A dataset_generation_configs=()
+
+# dataset-args 的"扁平 key=value"片段
+declare -A dataset_configs=(
+    [humaneval]="review_timeout=30"
+)
+
+# dataset-args 的 JSON 片段（原样合并进 --dataset-args）
+declare -A dataset_configs_json=(
+    [wenet_speech]='{"subset_list":["dev","test_meeting"],"filters":{"remove_until":"<asr_text>"}}'
+)
+
+# generation_config 模板；__ENABLE_THINKING__ 由 $1 / default 替换
+generation_config_template='{"timeout":120000,"max_tokens":20480,"temperature":0,"top_p":1,"extra_body":{"chat_template_kwargs":{"enable_thinking":__ENABLE_THINKING__}}}'
+
+# ------- 下面都是工具函数（一般不动）--------
+
+die() { echo "错误: $*" >&2; exit 1; }
+info() { echo "[INFO] $*" >&2; }
+warn() { echo "[WARNING] $*" >&2; }
+
+trim_space() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
+json_escape_string() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; printf '%s' "$s"; }
+require_json() {
+    python3 -c 'import json,sys; json.loads(sys.argv[1])' "$2" 2>/dev/null \
+        || die "${1} 不是合法 JSON: ${2}"
+}
+
+normalize_name() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[_-]//g'; }
+find_dataset_dir() {
+    local search_path="$1" dataset_name="$2" dataset_normalized dir
+    dataset_normalized=$(normalize_name "$dataset_name")
+    for dir in "${search_path}"/*/; do
+        [[ -d "$dir" ]] || continue
+        if [[ "$(normalize_name "$(basename "$dir")")" == "$dataset_normalized" ]]; then
+            printf '%s' "$dir"; return 0
+        fi
+    done
+    return 1
+}
+
+get_dataset_path() {
+    local ds="$1" idx="$2" custom="${custom_paths[$idx]:-}"
+    if [[ -n "$custom" ]]; then
+        [[ -d "$custom" ]] || die "自定义路径不存在: ${custom}"
+        printf '%s' "$custom"; return 0
+    fi
+    if local m; m=$(find_dataset_dir "$base_data_path" "$ds"); then
+        info "数据集 '${ds}' 模糊匹配: ${m}"
+        printf '%s' "$m"; return 0
+    fi
+    warn "数据集 '${ds}' 未找到匹配，使用默认路径: ${base_data_path}/${ds}"
+    printf '%s' "${base_data_path}/${ds}"
+}
+
+merge_generation_config() {
+    python3 -c '
+import json, sys
+def deep_merge(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict): deep_merge(a[k], v)
+        else: a[k] = v
+    return a
+print(json.dumps(deep_merge(json.loads(sys.argv[1]), json.loads(sys.argv[2])), ensure_ascii=False, separators=(",", ":")))
+' "$1" "$2"
+}
+
+get_generation_config() {
+    local override="${dataset_generation_configs[$1]:-}"
+    [[ -z "$override" ]] && { printf '%s' "$generation_config"; return 0; }
+    merge_generation_config "$generation_config" "$override"
+}
+
+build_dataset_arg_entry() {
+    local ds="$1" local_path="$2" cfg="${3:-}" cfg_json="${4:-}"
+    local escaped_path escaped_ds extras=()
+    escaped_path=$(json_escape_string "$local_path")
+    escaped_ds=$(json_escape_string "$ds")
+    if [[ -n "$cfg" ]]; then
+        local inner
+        inner=$(printf '%s' "$cfg" | python3 -c '
+import json, sys
+kv = dict(kv.split("=",1) for kv in sys.stdin.read().split(",") if kv.strip())
+print(json.dumps(kv, ensure_ascii=False))' 2>/dev/null || printf '{}')
+        [[ "$inner" != "{}" ]] && extras+=("$inner")
+    fi
+    [[ -n "$cfg_json" ]] && extras+=("$cfg_json")
+    if [[ ${#extras[@]} -gt 0 ]]; then
+        local joined
+        joined=$(printf '%s' "${extras[*]}" | python3 -c '
+import json, sys
+pieces = [p for p in sys.stdin.read().strip().split("\n") if p.strip()]
+# 把字典合并成一个
+merged = {}
+for p in pieces:
+    if p.strip():
+        d = json.loads(p)
+        merged.update(d)
+print(json.dumps(merged, ensure_ascii=False))')
+        printf '"%s": {"dataset_id": "%s",%s}' "$escaped_ds" "$escaped_path" "$joined"
+    else
+        printf '"%s": {"dataset_id": "%s"}' "$escaped_ds" "$escaped_path"
+    fi
+}
+
+# 探测服务端 max_tokens 并钳制 generation_config
+probe_best_max_tokens() {
+    local vllm_url="http://${ip}:${port}/v1/models"
+    local sglang_url="http://${ip}:${port}/server_info"
+    local json_resp="" cap=""
+    for url in "$sglang_url" "$vllm_url"; do
+        json_resp="$(curl -fsS --connect-timeout 5 --max-time 30 "$url" 2>/dev/null || true)"
+        [[ -n "$json_resp" ]] && break
+    done
+    [[ -z "$json_resp" ]] && { warn "server capacity 探测失败，保留默认 max_tokens"; best_max_tokens=""; return 0; }
+    cap="$(printf '%s' "$json_resp" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+# SGLang
+if isinstance(d, dict):
+    for k in ("max_total_num_tokens", "max_total_tokens", "context_length"):
+        try:
+            v = int(d.get(k))
+            if v > 0: print(v); sys.exit(0)
+        except: pass
+    # internal_states
+    st = d.get("internal_states")
+    if isinstance(st, list):
+        for s in st:
+            for k in ("max_total_num_tokens", "max_total_tokens"):
+                try:
+                    v = int(s.get(k)); 
+                    if v > 0: print(v); sys.exit(0)
+                except: pass
+# vLLM
+models = d.get("data") if isinstance(d, dict) else None
+if isinstance(models, list):
+    for m in models:
+        try:
+            v = int(m.get("max_model_len"))
+            if v > 0: print(v); sys.exit(0)
+        except: pass
+print("")' 2>/dev/null)"
+    [[ -z "$cap" ]] && { warn "capacity 解析失败"; best_max_tokens=""; return 0; }
+    best_max_tokens=$((cap * 92 / 100 / 1024 * 1024))   # 92% 钳制，1024 对齐
+    info "server cap=${cap} → best_max_tokens=${best_max_tokens}"
+}
+
+clamp_max_tokens() {
+    local cfg="$1" label="$2"
+    [[ -z "${best_max_tokens:-}" ]] && { printf '%s' "$cfg"; return; }
+    python3 -c '
+import json, sys
+cfg = json.loads(sys.argv[1]); best = int(sys.argv[2]); label = sys.argv[3]
+cur = cfg.get("max_tokens")
+if cur is None: print(json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))); sys.exit(0)
+if int(cur) > best:
+    cfg["max_tokens"] = best
+    print(f"[INFO] clamp [{label}]: {cur}→{best}", file=sys.stderr)
+print(json.dumps(cfg, ensure_ascii=False, separators=(",", ":")))
+' "$cfg" "$best_max_tokens" "$label"
+}
+
+# ------- 参数解析 -------
+enable_thinking="${default_enable_thinking}"
+datasets_csv="${default_datasets_csv}"
+[[ $# -ge 1 && "$1" =~ ^(true|TRUE|True|false|FALSE|False)$ ]] \
+    && enable_thinking="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+[[ $# -ge 2 && -n "${2:-}" ]] && datasets_csv="$2"
+
+# ------- 初始化 -------
+generation_config="${generation_config_template//__ENABLE_THINKING__/${enable_thinking}}"
+require_json "generation_config" "$generation_config"
+probe_best_max_tokens
+
+bwtype=$(hostname | sed 's/[0-9].*//' | tr -cd 'A-Za-z')
+model_short="${model_path##*/}"
+current_time=$(date +"%Y%m%d_%H%M%S")
+logpath="./${bwtype}_blaslt_release_eval/${current_time}__${port}"
+mkdir -p "${logpath}"
+logfile="${logpath}/eval.log"
+info "logpath=${logpath}  enable_thinking=${enable_thinking}  datasets=${datasets_csv}"
+
+# ------- 构造 dataset-args -------
+declare -a datasets=()
+IFS=',' read -ra datasets <<< "$datasets_csv"
+
+dataset_arg_map=()
+dataset_gen_map=()
+dataset_batch_map=()
+for i in "${!datasets[@]}"; do
+    ds="${datasets[$i]}"
+    [[ -n "$ds" ]] || continue
+    local_path="$(get_dataset_path "$ds" "$i")"
+    [[ -d "$local_path" ]] || warn "数据集目录不存在: ${local_path}（EvalScope 可能会自动下载）"
+    cfg="${dataset_generation_configs[$ds]:-}"
+    gen="$(clamp_max_tokens "$(get_generation_config "$ds")" "$ds")"
+    dataset_arg_map+=("$(build_dataset_arg_entry "$ds" "$local_path" "${dataset_configs[$ds]:-}" "${dataset_configs_json[$ds]:-}")")
+    dataset_gen_map+=("$gen")
+    dataset_batch_map+=("${dataset_batches[$ds]:-$batch}")
+    require_json "dataset_arg_map[${ds}]" "${dataset_arg_map[-1]}"
+    require_json "dataset_gen_map[${ds}]" "${gen}"
+done
+
+datasets_args="{$(IFS=,; printf '%s' "${dataset_arg_map[*]}")}"
+require_json "dataset-args" "$datasets_args"
+
+# ------- 跑（相同 generation_config 切段合并）-------
+info "datasets=[${datasets[*]}]  log=${logfile}"
+
+set +e
+evalscope eval \
+    --model "${model_path}" \
+    --api-url "http://${ip}:${port}/v1" \
+    --api-key EMPTY \
+    --eval-type openai_api \
+    --eval-batch-size "$batch" \
+    --datasets "${datasets[@]}" \
+    --dataset-args "${datasets_args}" \
+    --generation-config "${generation_config}" \
+    --stream \
+    --seed 42 \
+    --work-dir "${logpath}" \
+    2>&1 | tee -a "${logfile}"
+_pipe_exit="${PIPESTATUS[0]}"
+set -e
+
+[[ "${_pipe_exit}" -eq 0 ]] || die "evalscope 退出码 ${_pipe_exit}，看 ${logfile}"
+info "done → ${logfile}"
