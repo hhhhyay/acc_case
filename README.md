@@ -6,6 +6,37 @@
 
 ---
 
+## Clone 方式
+
+```bash
+# 直连（需要 GitHub 访问权限，仓库是 Private）
+git clone https://github.com/hhhhyay/acc_case.git
+
+# HTTPS 代理（有 HTTP 代理的话）
+git clone -c http.proxy=http://<proxy_host>:<port> \
+        -c https.proxy=http://<proxy_host>:<port> \
+        https://github.com/hhhhyay/acc_case.git
+
+# SOCKS5 代理
+git clone -c http.proxy=socks5://<proxy_host>:<port> \
+        -c https.proxy=socks5://<proxy_host>:<port> \
+        https://github.com/hhhhyay/acc_case.git
+
+# 一次性设置全局代理（只对当前用户生效）
+git config --global http.proxy http://<proxy_host>:<port>
+git config --global https.proxy http://<proxy_host>:<port>
+# 用完记得关掉
+git config --global --unset http.proxy
+git config --global --unset https.proxy
+
+# 环境变量方式（影响 git 和 curl 都生效）
+export https_proxy=http://<proxy_host>:<port>
+export http_proxy=http://<proxy_host>:<port>
+git clone https://github.com/hhhhyay/acc_case.git
+```
+
+---
+
 ## 仓库结构
 
 ```
