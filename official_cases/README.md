@@ -132,15 +132,22 @@ python selftest.py
 
 在 h20-6（8× H20-3e 143GB）上用真实模型 + 真实推理框架跑通：
 
-| 后端 | 版本 | 模型 | GPU | 端口 | 结果 |
-|------|------|------|-----|------|------|
-| vLLM | 0.35.0 | Qwen3-4B | 0 | 18000 | 5 PASS / 0 FAIL / 1 SKIP |
-| SGLang | 0.5.21 | Qwen3-4B | 1 | 18001 | 6 PASS / 0 FAIL / 2 SKIP |
-| vLLM | 0.35.0 | GLM-4.7-Flash | 2 | 18002 | 4 PASS / 0 FAIL / 1 SKIP |
+| 后端 | 版本 | 模型 | GPU | 端口 | 识别系列 | 结果 |
+|------|------|------|-----|------|----------|------|
+| vLLM | 0.35.0 | Qwen3-4B | 0 | 18000 | `qwen` | 5 PASS / 0 FAIL / 1 SKIP |
+| SGLang | 0.5.21 | Qwen3-4B | 1 | 18001 | `qwen` | 6 PASS / 0 FAIL / 2 SKIP |
+| vLLM | 0.35.0 | GLM-4.7-Flash | 2 | 18002 | `glm` | 4 PASS / 0 FAIL / 1 SKIP |
+| vLLM | 0.35.0 | Qwen3-VL-4B-Instruct | 0 | 18010 | `qwen_vl` | 4 PASS / 0 FAIL / 0 SKIP |
+| vLLM | 0.35.0 | DeepSeek-R1-Distill-Qwen-32B | 1 | 18011 | `deepseek` | 5 PASS / 0 FAIL / 1 SKIP |
+| vLLM | 0.35.0 | Qwen3.5-9B | 2 | 18012 | `qwen` | 5 PASS / 0 FAIL / 1 SKIP |
+| vLLM | 0.35.0 | MiMo-V2.6-Flash-RL | 0-1 | 18020 | `mimo` | 4 PASS / 0 FAIL / 0 SKIP |
+| vLLM | 0.35.0 | MiniMax-M2.5 | 2-3 | 18021 | `minimax` | 4 PASS / 0 FAIL / 0 SKIP |
+| vLLM | 0.35.0 | Hy4-flash-FP8 | 4-7 | 18022 | `hy` | 4 PASS / 0 FAIL / 1 SKIP |
 
 验证覆盖：系列自动识别、`enable_thinking` 开关、`reasoning_effort` 三档、
 SGLang 顶层 `reasoning_effort` + `top_k`/`presence_penalty` 扩展参数、
-`/v1/models` 端点、模型限定用例正确 SKIP、纯文本模型多模态用例正确 SKIP。
+多模态 `image_url`（内嵌 base64）、`/v1/models` 端点、
+模型限定用例正确 SKIP、纯文本模型多模态用例正确 SKIP。
 
 ## 参数表
 
