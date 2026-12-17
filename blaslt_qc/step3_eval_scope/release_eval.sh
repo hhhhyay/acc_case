@@ -145,7 +145,21 @@ build_dataset_arg_entry() {
         local inner
         inner=$(printf '%s' "$cfg" | python3 -c '
 import json, sys
-kv = dict(kv.split("=",1) for kv in sys.stdin.read().split(",") if kv.strip())
+def _auto_cast(v):
+    v = v.strip()
+    if v == "": return ""
+    if v.lower() in ("true","false"): return v.lower() == "true"
+    try: return int(v)
+    except: pass
+    try: return float(v)
+    except: pass
+    return v
+kv = {}
+for pair in sys.stdin.read().split(","):
+    pair = pair.strip()
+    if "=" in pair:
+        k, v = pair.split("=", 1)
+        kv[k.strip()] = _auto_cast(v)
 print(json.dumps(kv, ensure_ascii=False))' 2>/dev/null || printf '{}')
         [[ "$inner" != "{}" ]] && extras+=("$inner")
     fi
