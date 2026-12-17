@@ -23,6 +23,9 @@ ip=127.0.0.1
 port=8835
 batch=64
 limit=None                                     # None=全量，int=前N条，float=前N%
+stream_flag=1                                  # 1=加 --stream，0=不加
+seed=42                                        # eval --seed
+extra_args=""                                  # 透传任意 EvalScope 参数（空格分隔）
 
 # 数据集根目录
 base_data_path="/public/opendas/DL_DATA/das_dataset/eval_datas"
@@ -264,6 +267,10 @@ while [[ $# -gt 0 ]]; do
         --limit)              limit="$2";               shift 2 ;;
         --batch)              batch="$2";               shift 2 ;;
         --data-path)          base_data_path="$2";      shift 2 ;;
+        --no-stream)          stream_flag=0;             shift ;;
+        --stream)             stream_flag=1;             shift ;;
+        --seed)               seed="$2";                 shift 2 ;;
+        --extra-args)         extra_args="$2";           shift 2 ;;
         --help|-h)
             cat <<'HELP'
 release_eval.sh — EvalScope 发版验收客户端
@@ -295,9 +302,13 @@ release_eval.sh — EvalScope 发版验收客户端
                                 '{"gpqa_diamond":1.0}'
 
   其他：
-  --limit NONE|INT|FLOAT  EvalScope --limit
+  --limit NONE|INT|FLOAT  EvalScope --limit（None=全量，int=前N条，float=前N%）
   --batch INT             --eval-batch-size
   --data-path DIR         base_data_path
+  --stream / --no-stream  开关 --stream（默认开）
+  --seed INT              eval --seed（默认 42）
+  --extra-args STR        透传任意 EvalScope 参数（空格分隔，原样追加）
+                            例: "--eval-num-gpus 4 --use-cache true"
 
 示例（推荐 --gen-configs，一次性传所有）：
   bash release_eval.sh --model /model/qwen3.5/Qwen3.5-35B-A3B \
@@ -309,6 +320,15 @@ release_eval.sh — EvalScope 发版验收客户端
         "math_vista":      {"max_tokens":65536,                     "reasoning_effort":"low"},
         "wenet_speech":    {"max_tokens":65536}
       }'
+
+示例（冒烟测试，每个数据集只跑 1 条样本）：
+  bash release_eval.sh --limit 1
+
+示例（冒烟测试 + 关掉 stream + 换个 seed）：
+  bash release_eval.sh --limit 1 --no-stream --seed 0
+
+示例（透传 EvalScope 原生参数）：
+  bash release_eval.sh --extra-args "--eval-num-gpus 4 --use-cache true"
 HELP
             exit 0 ;;
         *)
@@ -421,6 +441,14 @@ require_json "dataset-args" "$datasets_args"
 info "datasets=[${datasets[*]}]  log=${logfile}"
 
 set +e
+
+# 拼 evalscope 命令额外参数（数组避免空格问题）
+cmd_extra=()
+[[ "$limit" != "None" ]] && cmd_extra+=(--limit "$limit")
+[[ "$stream_flag" == "1" ]] && cmd_extra+=(--stream)
+# extra_args 拆词追加（如果有复杂空格需要自己用引号）
+[[ -n "$extra_args" ]] && cmd_extra+=($extra_args)
+
 evalscope eval \
     --model "${model_path}" \
     --api-url "http://${ip}:${port}/v1" \
@@ -430,8 +458,8 @@ evalscope eval \
     --datasets "${datasets[@]}" \
     --dataset-args "${datasets_args}" \
     --generation-config "${generation_config}" \
-    --stream \
-    --seed 42 \
+    "${cmd_extra[@]}" \
+    --seed "$seed" \
     --work-dir "${logpath}" \
     2>&1 | tee -a "${logfile}"
 _pipe_exit="${PIPESTATUS[0]}"
