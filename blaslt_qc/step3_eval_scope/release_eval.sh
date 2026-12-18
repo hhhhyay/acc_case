@@ -283,9 +283,10 @@ else:
 ')
             case "$signals" in
                 reasoning_content|think_tag) model_supports_thinking="yes" ;;
-                # HTTP 200 但没 thinking 信号 → 明确不支持
-                # （API 接受了 enable_thinking 参数但输出不含 <think>/reasoning_content）
-                *) model_supports_thinking="no" ;;
+                # HTTP 200 但没检测到 thinking 信号 → 设 unknown 保留用户值
+                # （短 probe max_tokens、Channel 量化模型等场景都可能误判；
+                #  让显式传 --thinking true 的用户意图生效，飞书基线 GPQA 就是 enable_thinking=true）
+                *) model_supports_thinking="unknown" ;;
             esac ;;
         *)
             warn "probe 意外 HTTP ${http_code}"; model_supports_thinking="unknown" ;;
