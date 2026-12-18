@@ -542,36 +542,89 @@ for i in "${!datasets[@]}"; do
     require_json "dataset_gen_map[${ds}]" "${gen}"
 done
 
-datasets_args="{$(IFS=,; printf '%s' "${dataset_arg_map[*]}")}"
-require_json "dataset-args" "$datasets_args"
+# ---- 构建 name→idx 映射（切段后按名找 dataset_arg_map 条目）----
+declare -A _ds_idx_map
+for i in "${!datasets[@]}"; do
+    _ds_idx_map["${datasets[$i]}"]=$i
+done
 
-# ------- 跑（相同 generation_config 切段合并）-------
+# ---- 按 CSV 顺序做相邻同配置切段：硬约束保序，相邻且 (gen, batch) 相同才合并 ----
+run_seg_datasets=()
+run_seg_cfgs=()
+run_seg_batches=()
+_cur_key=""
+_cur_ds_list=()
+
+for i in "${!datasets[@]}"; do
+    _cfg="${dataset_gen_map[$i]}"
+    _b="${dataset_batch_map[$i]}"
+    _ds_key="${_cfg}"$'\037'"${_b}"
+    if [[ -n "$_cur_key" && "$_ds_key" == "$_cur_key" ]]; then
+        _cur_ds_list+=("${datasets[$i]}")
+        continue
+    fi
+    if [[ -n "$_cur_key" ]]; then
+        run_seg_datasets+=("$(IFS=' '; printf '%s' "${_cur_ds_list[*]}")")
+        run_seg_cfgs+=("${_cur_key%%$'\037'*}")
+        run_seg_batches+=("${_cur_key#*$'\037'}")
+    fi
+    _cur_key="$_ds_key"
+    _cur_ds_list=("${datasets[$i]}")
+done
+if [[ -n "$_cur_key" ]]; then
+    run_seg_datasets+=("$(IFS=' '; printf '%s' "${_cur_ds_list[*]}")")
+    run_seg_cfgs+=("${_cur_key%%$'\037'*}")
+    run_seg_batches+=("${_cur_key#*$'\037'}")
+fi
+unset _cur_key _cur_ds_list _ds_key
+[[ ${#run_seg_datasets[@]} -gt 0 ]] || die "评测切段结果为空"
+
 info "datasets=[${datasets[*]}]  log=${logfile}"
+info "切段 ${#run_seg_datasets[@]} 段（按 generation_config + batch 分组）"
 
-set +e
+# ---- 循环每段调 evalscope ----
+for seg_i in "${!run_seg_datasets[@]}"; do
+    cfg="${run_seg_cfgs[$seg_i]}"
+    group_batch="${run_seg_batches[$seg_i]}"
 
-# 拼 evalscope 命令额外参数（数组避免空格问题）
-cmd_extra=()
-[[ "$limit" != "None" ]] && cmd_extra+=(--limit "$limit")
-[[ "$stream_flag" == "1" ]] && cmd_extra+=(--stream)
-# extra_args 拆词追加（如果有复杂空格需要自己用引号）
-[[ -n "$extra_args" ]] && cmd_extra+=($extra_args)
+    read -ra group_datasets <<< "${run_seg_datasets[$seg_i]}"
+    [[ ${#group_datasets[@]} -gt 0 ]] || die "评测分组数据集为空"
 
-evalscope eval \
-    --model "${model_path}" \
-    --api-url "http://${ip}:${port}/v1" \
-    --api-key EMPTY \
-    --eval-type openai_api \
-    --eval-batch-size "$batch" \
-    --datasets "${datasets[@]}" \
-    --dataset-args "${datasets_args}" \
-    --generation-config "${generation_config}" \
-    "${cmd_extra[@]}" \
-    --seed "$seed" \
-    --work-dir "${logpath}" \
-    2>&1 | tee -a "${logfile}"
-_pipe_exit="${PIPESTATUS[0]}"
-set -e
+    entries=()
+    for ds in "${group_datasets[@]}"; do
+        [[ -n "${_ds_idx_map[$ds]:-}" ]] || die "找不到数据集 '${ds}' 的索引"
+        entries+=("${dataset_arg_map[${_ds_idx_map[$ds]}]}")
+    done
+    datasets_args="{$(IFS=,; printf '%s' "${entries[*]}")}"
+    require_json "dataset-args (段 $((seg_i+1)))" "$datasets_args"
 
-[[ "${_pipe_exit}" -eq 0 ]] || die "evalscope 退出码 ${_pipe_exit}，看 ${logfile}"
+    info "段 $((seg_i+1))/${#run_seg_datasets[@]}: ${group_datasets[*]}  batch=${group_batch}"
+    info "generation-config: ${cfg}"
+
+    cmd_extra=()
+    [[ "$limit" != "None" ]] && cmd_extra+=(--limit "$limit")
+    [[ "$stream_flag" == "1" ]] && cmd_extra+=(--stream)
+    [[ -n "$extra_args" ]] && cmd_extra+=($extra_args)
+
+    set +e
+    evalscope eval \
+        --model "${model_path}" \
+        --api-url "http://${ip}:${port}/v1" \
+        --api-key EMPTY \
+        --eval-type openai_api \
+        --eval-batch-size "$group_batch" \
+        --datasets "${group_datasets[@]}" \
+        --dataset-args "${datasets_args}" \
+        --generation-config "${cfg}" \
+        "${cmd_extra[@]}" \
+        --seed "$seed" \
+        --work-dir "${logpath}" \
+        2>&1 | tee -a "${logfile}"
+    _pipe_exit="${PIPESTATUS[0]}"
+    set -e
+
+    [[ "${_pipe_exit}" -eq 0 ]] || die "evalscope 退出码 ${_pipe_exit} (段 $((seg_i+1))，数据集: ${group_datasets[*]})"
+done
+
+unset _ds_idx_map
 info "done → ${logfile}"
