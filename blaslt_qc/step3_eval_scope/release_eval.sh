@@ -283,7 +283,10 @@ else:
 ')
             case "$signals" in
                 reasoning_content|think_tag) model_supports_thinking="yes" ;;
-                *) model_supports_thinking="no" ;;
+                # HTTP 200 但没检测到 thinking 信号 → 设 unknown 保留用户输入
+                # （Channel 量化模型、短 probe max_tokens 等场景都可能误判，
+                #  只有 HTTP 400 才是 API 明确拒绝 enable_thinking 参数）
+                *) model_supports_thinking="unknown" ;;
             esac ;;
         *)
             warn "probe 意外 HTTP ${http_code}"; model_supports_thinking="unknown" ;;
