@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 #===============================================================================
 # blaslt 发版验收专用 — EvalScope 客户端
 #===============================================================================
@@ -225,6 +225,73 @@ print("")' 2>/dev/null)"
     info "server cap=${cap} → best_max_tokens=${best_max_tokens}"
 }
 
+# 探测模型是否支持 thinking —— 真跑一次短请求，看响应有没有 reasoning 信号
+# 返回三态：yes / no / unknown
+# echo 结果到 stderr 主脚本消费
+probe_model_thinking() {
+    local api_url="http://${ip}:${port}/v1/chat/completions"
+    local body http_code body_text
+
+    # 先拿到 served model id（优先 /v1/models）
+    local served_model=""
+    served_model=$(curl -fsS --connect-timeout 5 --max-time 15 "http://${ip}:${port}/v1/models" 2>/dev/null \
+        | python3 -c 'import json,sys; d=json.load(sys.stdin); m=(d.get("data") or [{}])[0]; print(m.get("id") or m.get("model") or "")' 2>/dev/null || true)
+
+    body=$(python3 -c '
+import json, sys
+print(json.dumps({
+    "model":    sys.argv[1],
+    "messages": [{"role":"user","content":"1+1等于几？只回答数字。"}],
+    "max_tokens": 2048,
+    "stream":    False,
+    "chat_template_kwargs": {"enable_thinking": True},
+}, ensure_ascii=False))' "${served_model}")
+
+    # 用 curl -w 分离 HTTP code
+    local raw
+    raw=$(curl -sS --connect-timeout 5 --max-time 60 -X POST "$api_url" \
+        -H "Content-Type: application/json" -d "$body" -w "\n%{http_code}" 2>/dev/null || true)
+    http_code=$(printf '%s' "$raw" | tail -n1 | tr -d '[:space:]')
+    body_text=$(printf '%s' "$raw" | sed '$d')
+
+    case "$http_code" in
+        "400")
+            # 有些模型直接拒 enable_thinking → 明确不支持
+            local err_msg
+            err_msg=$(printf '%s' "$body_text" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("error") or {}).get("message") or str(d))' 2>/dev/null || printf '%s' "$body_text")
+            warn "probe 返回 HTTP 400: ${err_msg:0:200}"; model_supports_thinking="no" ;;
+        "000")
+            warn "probe 无法连接 ${api_url}"; model_supports_thinking="unknown" ;;
+        "200")
+            # 有响应，检查 reasoning 信号
+            local signals
+            signals=$(printf '%s' "$body_text" | python3 -c '
+import json, sys
+try: d = json.load(sys.stdin)
+except Exception: print("no_signal"); sys.exit(0)
+msg = (d.get("choices") or [{}])[0].get("message", {})
+rct = msg.get("reasoning_content")
+content = msg.get("content") or ""
+if rct and isinstance(rct, str) and rct.strip():
+    print("reasoning_content")
+elif isinstance(content, str) and "<think>" in content:
+    # 只要有 <think> 开头就算支持（短 probe token 不够可能截断 </think>；
+    # Distill 版本只会残留孤立 </think>，不会生成 <think> token）
+    print("think_tag")
+else:
+    print("no_signal")
+')
+            case "$signals" in
+                reasoning_content|think_tag) model_supports_thinking="yes" ;;
+                *) model_supports_thinking="no" ;;
+            esac ;;
+        *)
+            warn "probe 意外 HTTP ${http_code}"; model_supports_thinking="unknown" ;;
+    esac
+
+    echo "[INFO] probe_model_thinking → ${model_supports_thinking} (http=${http_code})" >&2
+}
+
 clamp_max_tokens() {
     local cfg="$1" label="$2"
     [[ -z "${best_max_tokens:-}" ]] && { printf '%s' "$cfg"; return; }
@@ -285,6 +352,7 @@ while [[ $# -gt 0 ]]; do
         --stream)             stream_flag=1;             shift ;;
         --seed)               seed="$2";                 shift 2 ;;
         --extra-args)         extra_args="$2";           shift 2 ;;
+        --probe-only)         probe_only=1;               shift ;;
         --help|-h)
             cat <<'HELP'
 release_eval.sh — EvalScope 发版验收客户端
@@ -415,9 +483,35 @@ for k, v in sorted(json.loads(sys.argv[1]).items()):
 fi
 
 # ------- 初始化 -------
-generation_config="${generation_config_template//__ENABLE_THINKING__/${enable_thinking}}"
+# 先探测模型是否支持 thinking（不管用户有没有显式传 --thinking）
+model_supports_thinking=""   # yes / no / unknown
+probe_model_thinking
+
+# 用户显式传了 enable_thinking=true 但模型不支持 → 强制压 false
+enable_thinking_final="${enable_thinking}"
+if [[ "$model_supports_thinking" == "no" && "$enable_thinking" == "true" ]]; then
+    warn "模型不支持 thinking，强制 enable_thinking: true → false"
+    enable_thinking_final="false"
+elif [[ "$model_supports_thinking" == "yes" ]]; then
+    info "模型支持 thinking ✓  (enable_thinking=${enable_thinking}, 按传入值生效)"
+elif [[ "$model_supports_thinking" == "unknown" ]]; then
+    warn "无法判定模型 thinking 能力，按传入值 enable_thinking=${enable_thinking} 继续（可能在不支持的模型上跑崩）"
+fi
+
+generation_config="${generation_config_template//__ENABLE_THINKING__/${enable_thinking_final}}"
 require_json "generation_config" "$generation_config"
 probe_best_max_tokens
+
+if [[ "${probe_only:-0}" == "1" ]]; then
+    echo "=============================================="
+    echo "[probe-only] 初始化完毕，跳过 EvalScope 执行"
+    echo "[probe-only] model_supports_thinking = ${model_supports_thinking}"
+    echo "[probe-only] enable_thinking_final  = ${enable_thinking_final}"
+    echo "[probe-only] generation_config      = ${generation_config}"
+    echo "[probe-only] datasets_csv           = ${datasets_csv}"
+    echo "=============================================="
+    exit 0
+fi
 
 bwtype=$(hostname | sed 's/[0-9].*//' | tr -cd 'A-Za-z')
 model_short="${model_path##*/}"
@@ -425,7 +519,7 @@ current_time=$(date +"%Y%m%d_%H%M%S")
 logpath="./${bwtype}_release_eval/${current_time}__${port}"
 mkdir -p "${logpath}"
 logfile="${logpath}/eval.log"
-info "logpath=${logpath}  enable_thinking=${enable_thinking}  datasets=${datasets_csv}"
+info "logpath=${logpath}  enable_thinking=${enable_thinking_final}  datasets=${datasets_csv}  model_short=${model_short}"
 
 # ------- 构造 dataset-args -------
 declare -a datasets=()
